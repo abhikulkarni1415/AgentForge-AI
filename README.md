@@ -116,7 +116,7 @@ How it runs:
 | 1. CLI, one repository | terminal | `python -m agentforge enable`, then `run task.toml` |
 | 2. CLI, multi-repo workspace | terminal | `workspace init ...`, then `workspace ask "..."` or `workspace run plan.toml` |
 | 3. MCP server | the Claude Code or Codex chat in VS Code | `python -m agentforge mcp config --write` |
-| 4. VS Code extension | status bar, Explorer view, command palette | branch `kernel-vscode-extension` |
+| 4. VS Code extension | status bar, Explorer view, command palette | [vscode-extension/README.md](vscode-extension/README.md) |
 
 All of them use the same Kernel, ledger and safety rules. Switching a project off leaves Claude Code and Codex unchanged.
 
