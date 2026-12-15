@@ -1,0 +1,119 @@
+# AgentForge Kernel
+
+The Kernel runs official coding-agent CLIs (Claude Code, Codex CLI, Antigravity CLI) and an optional
+OpenAI-compatible free endpoint (FreeLLMAPI) as **measured, isolated, gated** tasks. It is the bootstrap core
+of AgentForge AI: later Kernel versions and the rest of the platform are built with earlier stable versions.
+
+Status: **v0.1 development build.** All logic is covered by tests that use a fake provider and documented JSON
+output shapes. The real Claude, Codex and Antigravity adapters have not yet been run against live accounts:
+run `agentforge doctor --live` on your machine to verify them.
+
+## What a task run does
+
+1. Validates a TaskSpec (objective, allowed paths, acceptance commands, risk, attempts).
+2. Creates a git worktree and branch `agentforge/<task-id>` from the current commit. Your checkout is never touched.
+3. Routes the task to an eligible provider by role. Paid providers are never used unless the task sets `allow_paid`.
+4. Runs the provider headlessly and records its token usage in the ledger. Unknown usage is stored as unknown, not zero.
+5. Commits a checkpoint, then runs gates outside the agent: scope check, secret scan, your acceptance commands.
+6. On failure, retries with only the gate output as feedback (bounded by `max_attempts`).
+7. Asks a different provider (or a fresh read-only session) to review the diff. The author never approves itself.
+8. Writes a compact handoff for future tasks and stops at `awaiting_approval`. **Merging is always a human action.**
+
+Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
+
+## Quick start
+
+```bash
+pip install -e .            # Python 3.11+, no runtime dependencies
+cd /path/to/your/project    # any git repository
+agentforge enable           # creates .agentforge/ (git-ignored via .git/info/exclude)
+agentforge doctor           # which CLIs are installed and signed in
+agentforge doctor --live    # one tiny prompt per provider; uses a little quota
+agentforge run task.toml --tag arm:kernel
+agentforge status <task-id>
+agentforge bench            # tokens and cost per verified task, by arm tag
+agentforge handoff search "billing rounding"
+agentforge disable          # tracked files return to their exact state before enable
+```
+
+On Windows, if `agentforge` is "not recognized", the Python Scripts folder is not on PATH: use
+`python -m agentforge <command>` instead (for example `python -m agentforge enable`).
+
+Set `AGENTFORGE_DISABLED=1` to switch the Kernel off for one shell session without touching the project.
+`agentforge enable --instructions` also adds a clearly marked block to AGENTS.md, CLAUDE.md and GEMINI.md;
+`disable` removes it byte-for-byte.
+
+## Task file
+
+```toml
+[task]
+id = "fix-invoice-rounding"
+objective = "Invoice totals must round half-up to 2 decimals. Add a regression test."
+kind = "coding"                 # coding | review | research | summaries
+scope = ["src/billing/**", "tests/billing/**"]
+acceptance = ["pytest -q tests/billing"]
+risk = "medium"                 # low | medium | high (high always requires review)
+max_attempts = 2
+```
+
+## Provider configuration
+
+`.agentforge/config.toml` sets each provider's role, turn cap and timeout, and the routing order per role.
+Defaults follow the approved plan: Claude for coding, Codex for review, Antigravity for research, FreeLLMAPI
+(off by default) for summaries. Sign in to each CLI yourself; the Kernel never reads or stores credentials.
+
+## Multi-repo workspace
+
+Use this when one change spans several repositories (for example an API, a web client and a shared library).
+
+```bash
+mkdir my-workspace && cd my-workspace
+python -m agentforge workspace init ../api ../web ../shared   # or paths inside this folder
+python -m agentforge workspace list
+python -m agentforge workspace run change.toml
+python -m agentforge workspace status api-v2
+python -m agentforge workspace resume api-v2                 # after a quota or sign-in pause
+```
+
+The workspace folder does not need to be a git repository. `init` writes `.agentforge/config.toml` in it with a
+`[repos.<name>]` entry per repository and changes nothing inside the repositories. Use `--name` to pick short names.
+
+```toml
+[task]
+id = "api-v2"
+objective = "Move the API to version 2 and update the web client to match."
+integration = ["python check_contract.py"]   # runs from the workspace folder, after every repo passes
+
+[[task.repos]]
+name = "api"
+objective = "Bump the API to version 2."
+scope = ["src/**", "tests/**"]
+acceptance = ["pytest -q"]
+
+[[task.repos]]
+name = "web"
+objective = "Use API version 2 in the client."
+acceptance = ["npm test"]
+```
+
+How it runs:
+
+1. Repositories run in the listed order. Each one gets an ordinary task (`api-v2--api`, `api-v2--web`) with its own
+   worktree, checkpoints and gates, and all of them use the same branch name, `agentforge/api-v2`.
+2. Later repositories see the handoffs of earlier ones, so the web part knows what the API part changed.
+3. Integration commands run once every repository passes. Each worktree path is in an environment variable:
+   `AGENTFORGE_API_DIR`, `AGENTFORGE_WEB_DIR`, and so on.
+4. One independent reviewer reads the combined diff of all repositories, read-only.
+5. Integration failures go back to every repository; review issues go only to the repositories they name. Rounds are
+   bounded by `max_rounds` (default 2).
+6. If a repository pauses (quota, sign-in, timeout) the whole task pauses; `resume` skips repositories that are done.
+7. Nothing is merged. Each repository ends with branch `agentforge/<id>` awaiting your review and merge.
+
+## Development
+
+```bash
+pip install -e '.[dev]' ruff
+pytest -q && ruff check src tests && ruff format --check src tests
+```
+
+Architecture and decisions: see the AgentForge bootstrap-first Core Engine architecture proposal.

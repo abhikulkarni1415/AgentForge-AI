@@ -1,0 +1,171 @@
+"""Append-only SQLite ledger: tasks, steps, usage, gates, events and handoffs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .usage import Usage
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS tasks(
+  id TEXT PRIMARY KEY, idem TEXT NOT NULL, spec TEXT NOT NULL, status TEXT NOT NULL,
+  branch TEXT, worktree TEXT, base_commit TEXT, tags TEXT, created REAL, updated REAL);
+CREATE INDEX IF NOT EXISTS tasks_idem ON tasks(idem);
+CREATE TABLE IF NOT EXISTS steps(
+  id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL, attempt INTEGER NOT NULL,
+  status TEXT NOT NULL, provider TEXT, session_id TEXT, commit_sha TEXT, detail TEXT,
+  started REAL, ended REAL);
+CREATE TABLE IF NOT EXISTS usage(
+  id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, step_id INTEGER, provider TEXT, model TEXT,
+  input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER, reasoning_tokens INTEGER, cost_usd REAL, measured INTEGER,
+  raw TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS gates(
+  id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, step_id INTEGER, name TEXT, command TEXT,
+  exit_code INTEGER, passed INTEGER, output_tail TEXT, seconds REAL, ts REAL);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY, task_id TEXT, type TEXT NOT NULL, data TEXT, ts REAL);
+CREATE VIRTUAL TABLE IF NOT EXISTS handoffs USING fts5(
+  task_id UNINDEXED, commit_sha UNINDEXED, files, body, ts UNINDEXED);
+"""
+
+
+class Ledger:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def tx(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.db
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def event(self, task_id: str | None, type_: str, **data) -> None:
+        self.db.execute(
+            "INSERT INTO events(task_id,type,data,ts) VALUES(?,?,?,?)",
+            (task_id, type_, json.dumps(data, default=str), time.time()),
+        )
+
+    # tasks
+    def create_task(self, spec, status: str = "queued") -> None:
+        now = time.time()
+        with self.tx() as db:
+            db.execute(
+                "INSERT INTO tasks(id,idem,spec,status,tags,created,updated) VALUES(?,?,?,?,?,?,?)",
+                (spec.id, spec.idempotency_key, spec.to_json(), status, json.dumps(spec.tags), now, now),
+            )
+            self.event(spec.id, "task.created", status=status)
+
+    def task(self, task_id: str):
+        return self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+
+    def task_by_idem(self, idem: str):
+        return self.db.execute("SELECT * FROM tasks WHERE idem=? ORDER BY created DESC LIMIT 1", (idem,)).fetchone()
+
+    def tasks(self):
+        return self.db.execute("SELECT * FROM tasks ORDER BY created").fetchall()
+
+    def update_task(self, task_id: str, **cols) -> None:
+        cols["updated"] = time.time()
+        keys = ", ".join(f"{k}=?" for k in cols)
+        self.db.execute(f"UPDATE tasks SET {keys} WHERE id=?", (*cols.values(), task_id))
+        if "status" in cols:
+            self.event(task_id, "task.status", status=cols["status"])
+
+    # steps
+    def start_step(self, task_id: str, name: str, attempt: int, provider: str | None = None) -> int:
+        cur = self.db.execute(
+            "INSERT INTO steps(task_id,name,attempt,status,provider,started) VALUES(?,?,?,?,?,?)",
+            (task_id, name, attempt, "running", provider, time.time()),
+        )
+        self.event(task_id, "step.started", step=name, attempt=attempt, provider=provider)
+        return cur.lastrowid
+
+    def finish_step(self, step_id: int, status: str, **cols) -> None:
+        cols.update(status=status, ended=time.time())
+        keys = ", ".join(f"{k}=?" for k in cols)
+        self.db.execute(f"UPDATE steps SET {keys} WHERE id=?", (*cols.values(), step_id))
+        row = self.db.execute("SELECT task_id,name FROM steps WHERE id=?", (step_id,)).fetchone()
+        self.event(row["task_id"], "step.finished", step=row["name"], status=status)
+
+    def steps(self, task_id: str):
+        return self.db.execute("SELECT * FROM steps WHERE task_id=? ORDER BY id", (task_id,)).fetchall()
+
+    # usage and gates
+    def record_usage(self, task_id, step_id, provider, usage: Usage, model=None, raw=None) -> None:
+        self.db.execute(
+            "INSERT INTO usage(task_id,step_id,provider,model,input_tokens,output_tokens,"
+            "cache_read_tokens,cache_write_tokens,reasoning_tokens,cost_usd,measured,raw,ts)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                task_id,
+                step_id,
+                provider,
+                model,
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens,
+                usage.reasoning_tokens,
+                usage.cost_usd,
+                int(usage.measured),
+                raw,
+                time.time(),
+            ),
+        )
+
+    def task_usage(self, task_id: str) -> Usage:
+        total = Usage()
+        for r in self.db.execute("SELECT * FROM usage WHERE task_id=?", (task_id,)):
+            total = total + Usage(
+                r["input_tokens"],
+                r["output_tokens"],
+                r["cache_read_tokens"],
+                r["cache_write_tokens"],
+                r["reasoning_tokens"],
+                r["cost_usd"],
+            )
+        return total
+
+    def unmeasured_runs(self, task_id: str) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM usage WHERE task_id=? AND measured=0", (task_id,)).fetchone()[0]
+
+    def record_gate(self, task_id, step_id, name, command, exit_code, output, seconds) -> None:
+        self.db.execute(
+            "INSERT INTO gates(task_id,step_id,name,command,exit_code,passed,output_tail,seconds,ts)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            (task_id, step_id, name, command, exit_code, int(exit_code == 0), output[-4000:], seconds, time.time()),
+        )
+
+    # handoffs
+    def add_handoff(self, task_id: str, commit_sha: str | None, files: list[str], body: str) -> None:
+        self.db.execute(
+            "INSERT INTO handoffs(task_id,commit_sha,files,body,ts) VALUES(?,?,?,?,?)",
+            (task_id, commit_sha, " ".join(files), body, time.time()),
+        )
+
+    def search_handoffs(self, query: str, limit: int = 3):
+        terms = [t for t in "".join(c if c.isalnum() else " " for c in query).split() if len(t) > 2]
+        if not terms:
+            return []
+        q = " OR ".join(f'"{t}"' for t in terms[:20])
+        return self.db.execute(
+            "SELECT task_id, commit_sha, files, body FROM handoffs WHERE handoffs MATCH ? ORDER BY rank LIMIT ?",
+            (q, limit),
+        ).fetchall()

@@ -1,0 +1,275 @@
+"""Runs one TaskSpec: worktree, provider attempt, checkpoint, gates, independent review, handoff."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import gates as G
+from . import router
+from .adapters import RunRequest
+from .handoff import build_handoff
+from .ledger import Ledger
+from .workspace import Workspace, out_of_scope
+
+PAUSABLE = {"quota", "auth", "timeout"}
+DONE_STATES = {"awaiting_approval", "completed"}
+_VERDICT = re.compile(r"\{[^{}]*\"verdict\"[^{}]*\}", re.S)
+
+
+@dataclass
+class Outcome:
+    task_id: str
+    status: str
+    detail: str = ""
+
+
+class Runner:
+    def __init__(self, config, ledger: Ledger, adapters: dict):
+        self.config = config
+        self.ledger = ledger
+        self.adapters = adapters
+
+    # ---------------------------------------------------------------- entry points
+    def run(self, spec) -> Outcome:
+        prior = self.ledger.task_by_idem(spec.idempotency_key)
+        if prior is not None:
+            if prior["status"] in DONE_STATES:
+                return Outcome(prior["id"], prior["status"], "already done; not repeated")
+            return self.resume(prior["id"])
+        if self.ledger.task(spec.id) is not None:
+            raise ValueError(f"task id '{spec.id}' already exists with a different spec")
+        self.ledger.create_task(spec)
+        return self._drive(spec)
+
+    def resume(self, task_id: str) -> Outcome:
+        from .spec import TaskSpec
+
+        row = self.ledger.task(task_id)
+        if row is None:
+            raise KeyError(task_id)
+        if row["status"] in DONE_STATES:
+            return Outcome(task_id, row["status"], "already done")
+        for s in self.ledger.steps(task_id):
+            if s["status"] == "running":
+                self.ledger.finish_step(s["id"], "interrupted")
+        return self._drive(TaskSpec.from_dict(json.loads(row["spec"])))
+
+    def revise(self, task_id: str, feedback: str) -> Outcome:
+        """Give a finished coding task one more attempt with outside feedback (e.g. a cross-repo review)."""
+        from .spec import TaskSpec
+
+        row = self.ledger.task(task_id)
+        spec = TaskSpec.from_dict(json.loads(row["spec"]))
+        used = sum(1 for s in self.ledger.steps(task_id) if s["name"] == "author" and s["status"] in ("done", "failed"))
+        spec.max_attempts = min(5, used + 1)
+        sid = self.ledger.start_step(task_id, "external", used, None)
+        self.ledger.finish_step(sid, "failed", detail=feedback[:8000])
+        self.ledger.update_task(task_id, status="running", spec=spec.to_json())
+        if used >= 5:
+            self.ledger.update_task(task_id, status="failed")
+            return Outcome(task_id, "failed", "attempt limit of 5 reached")
+        return self._drive(spec)
+
+    # ---------------------------------------------------------------- main loop
+    def _drive(self, spec) -> Outcome:
+        led, tid = self.ledger, spec.id
+        ws = Workspace(self.config.root, tid, self.config.state_dir, branch=spec.branch)
+        row = led.task(tid)
+        base = row["base_commit"] or ws.create()
+        if not ws.exists():
+            ws.create(base)
+        led.update_task(tid, status="running", branch=ws.branch, worktree=str(ws.path), base_commit=base)
+
+        steps = led.steps(tid)
+        last_good = next((s["commit_sha"] for s in reversed(steps) if s["commit_sha"]), None)
+        ws.reset_to(last_good or base)  # drop half-written edits from an interrupted step
+
+        if spec.kind != "coding":
+            return self._text_task(spec, ws)
+
+        attempts_used = sum(1 for s in steps if s["name"] == "author" and s["status"] in ("done", "failed"))
+        feedback = next(
+            (
+                s["detail"]
+                for s in reversed(steps)
+                if s["name"] in ("gates", "review", "author", "external") and s["status"] == "failed" and s["detail"]
+            ),
+            "",
+        )
+        author = None
+        for attempt in range(attempts_used + 1, spec.max_attempts + 1):
+            try:
+                author = router.pick("coding", spec, self.adapters, self.config, need_edit=True)
+            except router.NoProvider as exc:
+                led.update_task(tid, status="paused")
+                return Outcome(tid, "paused", str(exc))
+            res, sid = self._call(spec, "author", attempt, author, self._author_prompt(spec, feedback), ws.path)
+            if not res.ok:
+                led.finish_step(sid, "failed", detail=f"provider error: {res.error}")
+                if res.error_kind in PAUSABLE:
+                    led.update_task(tid, status="paused")
+                    return Outcome(tid, "paused", f"{author}: {res.error_kind}: {res.error}")
+                feedback = f"The previous attempt failed with: {res.error}"
+                continue
+            commit = ws.checkpoint(f"agentforge {tid}: attempt {attempt}")
+            led.finish_step(sid, "done", session_id=res.session_id, commit_sha=commit or ws.head())
+
+            ok, gate_report, results = self._gates(spec, ws, base, attempt)
+            if not ok:
+                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
+                continue
+            if not spec.require_review:
+                return self._finish(spec, ws, base, results, None, res.text)
+            verdict, issues = self._review(spec, ws, base, author, attempt)
+            if verdict == "approve":
+                return self._finish(spec, ws, base, results, "approved", res.text)
+            if verdict == "unavailable":
+                led.update_task(tid, status="needs_review")
+                return Outcome(tid, "needs_review", issues)
+            feedback = "An independent reviewer requested changes:\n" + issues
+        led.update_task(tid, status="failed")
+        return Outcome(
+            tid, "failed", f"no verified result after {spec.max_attempts} attempts. Last feedback: {feedback[:400]}"
+        )
+
+    # ---------------------------------------------------------------- pieces
+    def _call(self, spec, step_name, attempt, provider, prompt, workdir, read_only=False):
+        pc = self.config.providers[provider]
+        sid = self.ledger.start_step(spec.id, step_name, attempt, provider)
+        req = RunRequest(
+            prompt=prompt,
+            workdir=Path(workdir),
+            read_only=read_only,
+            max_turns=spec.max_turns or pc.max_turns,
+            timeout_s=60 * (spec.timeout_minutes or pc.timeout_minutes),
+            model=pc.extra.get("model"),
+        )
+        res = self.adapters[provider].run(req)
+        self.ledger.record_usage(spec.id, sid, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
+        return res, sid
+
+    def _gates(self, spec, ws, base, attempt):
+        sid = self.ledger.start_step(spec.id, "gates", attempt)
+        files = ws.changed_files(base)
+        results = [G.scope_gate(out_of_scope(files, spec.scope))]
+        if self.config.secret_scan:
+            results.append(G.secret_scan(ws.diff(base, max_chars=2_000_000)))
+        for i, cmd in enumerate(self.config.always_gates + list(spec.acceptance)):
+            results.append(G.run_command(f"check-{i + 1}", cmd, ws.path))
+        for r in results:
+            self.ledger.record_gate(spec.id, sid, r.name, r.command, r.exit_code, r.output, r.seconds)
+        failed = [r for r in results if not r.passed]
+        report = "\n".join(f"- {r.name} ({r.command}) exit {r.exit_code}:\n{r.output[-1500:]}" for r in failed)
+        self.ledger.finish_step(sid, "failed" if failed else "done", detail=report[:8000] or None)
+        return not failed, report, results
+
+    def _review(self, spec, ws, base, author, attempt):
+        try:
+            reviewer, independent = router.pick_reviewer(spec, self.adapters, self.config, author)
+        except router.NoProvider as exc:
+            return "unavailable", f"no reviewer available ({exc}); a human must review branch {ws.branch}"
+        prompt = self._review_prompt(spec, ws.diff(base))
+        res, sid = self._call(spec, "review", attempt, reviewer, prompt, ws.path, read_only=True)
+        if not res.ok:
+            self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")
+            return "unavailable", f"reviewer {reviewer} failed: {res.error}"
+        verdict, issues = parse_verdict(res.text)
+        note = "" if independent else " (same provider, fresh read-only session)"
+        self.ledger.finish_step(
+            sid,
+            "done" if verdict == "approve" else "failed",
+            session_id=res.session_id,
+            detail=(issues or verdict) + note,
+        )
+        return verdict, issues
+
+    def _finish(self, spec, ws, base, results, review, notes) -> Outcome:
+        files = ws.changed_files(base)
+        body = build_handoff(spec, "verified, awaiting human merge", files, results, review, notes)
+        self.ledger.add_handoff(spec.id, ws.head(), files, body)
+        self.ledger.update_task(spec.id, status="awaiting_approval")
+        return Outcome(spec.id, "awaiting_approval", f"branch {ws.branch} is ready for your review and merge")
+
+    def _text_task(self, spec, ws) -> Outcome:
+        role = spec.kind
+        try:
+            provider = router.pick(role, spec, self.adapters, self.config)
+        except router.NoProvider as exc:
+            self.ledger.update_task(spec.id, status="paused")
+            return Outcome(spec.id, "paused", str(exc))
+        res, sid = self._call(spec, role, 1, provider, self._text_prompt(spec), ws.path, read_only=True)
+        if not res.ok:
+            self.ledger.finish_step(sid, "failed", detail=res.error)
+            status = "paused" if res.error_kind in PAUSABLE else "failed"
+            self.ledger.update_task(spec.id, status=status)
+            return Outcome(spec.id, status, res.error or "")
+        out = self.config.state_dir / "outputs" / f"{spec.id}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(res.text)
+        self.ledger.finish_step(sid, "done", session_id=res.session_id, detail=str(out))
+        self.ledger.add_handoff(spec.id, None, [], build_handoff(spec, "completed", [], [], None, res.text))
+        self.ledger.update_task(spec.id, status="completed")
+        return Outcome(spec.id, "completed", f"output saved to {out}")
+
+    # ---------------------------------------------------------------- prompts
+    def _prior(self, spec) -> str:
+        rows = self.ledger.search_handoffs(spec.objective + " " + " ".join(spec.scope))
+        rows = [r for r in rows if r["task_id"] != spec.id]
+        if not rows:
+            return "none"
+        return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)
+
+    def _author_prompt(self, spec, feedback: str) -> str:
+        parts = [
+            f"You are working in an isolated git worktree for task '{spec.id}'.",
+            f"Objective:\n{spec.objective.strip()}",
+            "Only change files matching: " + ", ".join(spec.scope),
+            "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
+            "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
+        ]
+        if feedback:
+            parts.append("Feedback from the previous attempt:\n" + feedback[:6000])
+        parts.append(
+            "Do not commit, push or merge: the Kernel checkpoints your edits. "
+            "Do not add secrets. End with a three-line summary of what you changed and why."
+        )
+        return "\n\n".join(parts)
+
+    def _review_prompt(self, spec, diff: str) -> str:
+        return "\n\n".join(
+            [
+                "You are an independent code reviewer. You did not write this change. Do not edit files.",
+                f"Task objective:\n{spec.objective.strip()}",
+                "Acceptance commands (already passing):\n" + "\n".join(f"- {c}" for c in spec.acceptance),
+                f"Diff:\n```diff\n{diff}\n```",
+                "Check correctness, scope, security and missing tests. Ignore style nits. "
+                'Finish with one line of JSON only: {"verdict": "approve"} or '
+                '{"verdict": "changes", "issues": ["...", "..."]}.',
+            ]
+        )
+
+    def _text_prompt(self, spec) -> str:
+        return "\n\n".join(
+            [
+                f"Task '{spec.id}' ({spec.kind}). Do not modify any files.",
+                f"Objective:\n{spec.objective.strip()}",
+                "Relevant handoffs from earlier tasks:\n" + self._prior(spec),
+                "Answer concisely in Markdown.",
+            ]
+        )
+
+
+def parse_verdict(text: str) -> tuple[str, str]:
+    for raw in reversed(_VERDICT.findall(text or "")):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        v = str(data.get("verdict", "")).lower()
+        if v in ("approve", "changes"):
+            issues = data.get("issues") or []
+            return v, "\n".join(f"- {i}" for i in issues) if isinstance(issues, list) else str(issues)
+    return "changes", "- Reviewer did not return a valid verdict line; treat as not approved."
