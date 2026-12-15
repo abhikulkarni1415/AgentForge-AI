@@ -1,0 +1,69 @@
+# AgentForge Kernel
+
+The Kernel runs official coding-agent CLIs (Claude Code, Codex CLI, Antigravity CLI) and an optional
+OpenAI-compatible free endpoint (FreeLLMAPI) as **measured, isolated, gated** tasks. It is the bootstrap core
+of AgentForge AI: later Kernel versions and the rest of the platform are built with earlier stable versions.
+
+Status: **v0.1 development build.** All logic is covered by tests that use a fake provider and documented JSON
+output shapes. The real Claude, Codex and Antigravity adapters have not yet been run against live accounts:
+run `agentforge doctor --live` on your machine to verify them.
+
+## What a task run does
+
+1. Validates a TaskSpec (objective, allowed paths, acceptance commands, risk, attempts).
+2. Creates a git worktree and branch `agentforge/<task-id>` from the current commit. Your checkout is never touched.
+3. Routes the task to an eligible provider by role. Paid providers are never used unless the task sets `allow_paid`.
+4. Runs the provider headlessly and records its token usage in the ledger. Unknown usage is stored as unknown, not zero.
+5. Commits a checkpoint, then runs gates outside the agent: scope check, secret scan, your acceptance commands.
+6. On failure, retries with only the gate output as feedback (bounded by `max_attempts`).
+7. Asks a different provider (or a fresh read-only session) to review the diff. The author never approves itself.
+8. Writes a compact handoff for future tasks and stops at `awaiting_approval`. **Merging is always a human action.**
+
+Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
+
+## Quick start
+
+```bash
+pip install -e .            # Python 3.11+, no runtime dependencies
+cd /path/to/your/project    # any git repository
+agentforge enable           # creates .agentforge/ (git-ignored via .git/info/exclude)
+agentforge doctor           # which CLIs are installed and signed in
+agentforge doctor --live    # one tiny prompt per provider; uses a little quota
+agentforge run task.toml --tag arm:kernel
+agentforge status <task-id>
+agentforge bench            # tokens and cost per verified task, by arm tag
+agentforge handoff search "billing rounding"
+agentforge disable          # tracked files return to their exact state before enable
+```
+
+Set `AGENTFORGE_DISABLED=1` to switch the Kernel off for one shell session without touching the project.
+`agentforge enable --instructions` also adds a clearly marked block to AGENTS.md, CLAUDE.md and GEMINI.md;
+`disable` removes it byte-for-byte.
+
+## Task file
+
+```toml
+[task]
+id = "fix-invoice-rounding"
+objective = "Invoice totals must round half-up to 2 decimals. Add a regression test."
+kind = "coding"                 # coding | review | research | summaries
+scope = ["src/billing/**", "tests/billing/**"]
+acceptance = ["pytest -q tests/billing"]
+risk = "medium"                 # low | medium | high (high always requires review)
+max_attempts = 2
+```
+
+## Provider configuration
+
+`.agentforge/config.toml` sets each provider's role, turn cap and timeout, and the routing order per role.
+Defaults follow the approved plan: Claude for coding, Codex for review, Antigravity for research, FreeLLMAPI
+(off by default) for summaries. Sign in to each CLI yourself; the Kernel never reads or stores credentials.
+
+## Development
+
+```bash
+pip install -e '.[dev]' ruff
+pytest -q && ruff check src tests && ruff format --check src tests
+```
+
+Architecture and decisions: see the AgentForge bootstrap-first Core Engine architecture proposal.

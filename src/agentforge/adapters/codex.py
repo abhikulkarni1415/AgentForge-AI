@@ -1,0 +1,57 @@
+"""Codex CLI via the official non-interactive mode: codex exec --json (JSON Lines events)."""
+
+from __future__ import annotations
+
+import json
+
+from ..usage import Usage, as_int
+from .base import Adapter, RunRequest, RunResult
+
+
+class CodexAdapter(Adapter):
+    name = "codex"
+    binary = "codex"
+    capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}
+
+    def build_command(self, req: RunRequest) -> list[str]:
+        cmd = [self.binary, "exec"]
+        if req.resume_session:
+            cmd += ["resume", req.resume_session]
+        cmd += ["--json", "--skip-git-repo-check", "--sandbox", "read-only" if req.read_only else "workspace-write"]
+        if req.model:
+            cmd += ["--model", req.model]
+        cmd.append(req.prompt)
+        return cmd
+
+    def parse(self, stdout: str, stderr: str, returncode: int) -> RunResult:
+        usage, texts, session, error = Usage(), [], None, None
+        for line in stdout.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            t = ev.get("type")
+            if t == "thread.started":
+                session = ev.get("thread_id") or session
+            elif t == "turn.completed":
+                u = ev.get("usage") or {}
+                usage = usage + Usage(
+                    input_tokens=as_int(u.get("input_tokens")),
+                    output_tokens=as_int(u.get("output_tokens")),
+                    cache_read_tokens=as_int(u.get("cached_input_tokens")),
+                    reasoning_tokens=as_int(u.get("reasoning_output_tokens")),
+                )
+            elif t in ("turn.failed", "error"):
+                err = ev.get("error") or ev.get("message") or ev
+                error = (err.get("message") if isinstance(err, dict) else str(err))[:500]
+            elif t == "item.completed":
+                item = ev.get("item") or {}
+                if item.get("type") in ("agent_message", "assistant_message") and item.get("text"):
+                    texts.append(item["text"])
+        ok = error is None and returncode == 0 and usage.measured
+        if not ok and error is None:
+            error = (stderr or "no turn.completed event").strip()[:500]
+        return RunResult(ok=ok, text="\n".join(texts), usage=usage, session_id=session, error=error, raw=stdout)
