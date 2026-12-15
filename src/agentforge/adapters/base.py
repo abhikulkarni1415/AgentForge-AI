@@ -12,7 +12,11 @@ from pathlib import Path
 from ..usage import Usage
 
 QUOTA = re.compile(r"rate.?limit|usage limit|quota|too many requests|\b429\b|limit reached", re.I)
-AUTH = re.compile(r"not (logged|signed) in|authentication required|unauthori[sz]ed|\b401\b|please (log|sign) in", re.I)
+AUTH = re.compile(
+    r"not (logged|signed) in|authentication required|unauthori[sz]ed|\b401\b|please (log|sign) in"
+    r"|invalid (api )?key|incorrect api key",
+    re.I,
+)
 
 
 @dataclass

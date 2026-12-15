@@ -31,6 +31,7 @@ class OpenAICompatAdapter(Adapter):
             {
                 "model": req.model or self._cfg("model", "auto"),
                 "messages": [{"role": "user", "content": req.prompt}],
+                "stream": False,
             }
         ).encode()
         http = urllib.request.Request(
@@ -57,11 +58,73 @@ class OpenAICompatAdapter(Adapter):
         return self.parse_body(raw, routed)
 
     def parse_body(self, raw: str, routed: str | None = None) -> RunResult:
+        body = (raw or "").strip()
+        if body.startswith("data:"):
+            return self._parse_stream(body, routed)
+        if body[:200].lower().lstrip().startswith(("<!doctype", "<html")):
+            return RunResult(
+                False,
+                error="the URL returned a web page, not the API. The base URL usually has to end with /v1 "
+                "(for example http://192.168.1.50:3001/v1).",
+                raw=body[:2000],
+                error_kind="failed",
+            )
         try:
-            data = json.loads(raw)
-            text = data["choices"][0]["message"]["content"] or ""
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
-            return RunResult(False, error="unexpected response shape", raw=raw[:2000], error_kind="failed")
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            return RunResult(
+                False, error=f"the reply is not JSON: {body[:200]!r}", raw=body[:2000], error_kind="failed"
+            )
+        if isinstance(data, dict) and data.get("error"):
+            err = data["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            return RunResult(False, error=f"provider error: {msg}", raw=body[:2000], error_kind=classify(str(msg)))
+        try:
+            text = _content(data["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError):
+            keys = list(data)[:8] if isinstance(data, dict) else type(data).__name__
+            return RunResult(
+                False,
+                error=f"unexpected response shape (no choices[0].message.content; top-level keys: {keys}). "
+                "Check that the base URL points at an OpenAI-compatible /v1 endpoint.",
+                raw=body[:2000],
+                error_kind="failed",
+            )
         u = data.get("usage") or {}
         usage = Usage(input_tokens=as_int(u.get("prompt_tokens")), output_tokens=as_int(u.get("completion_tokens")))
-        return RunResult(True, text=text, usage=usage, model=routed or data.get("model"), raw=raw[:4000])
+        return RunResult(True, text=text, usage=usage, model=routed or data.get("model"), raw=body[:4000])
+
+    def _parse_stream(self, body: str, routed: str | None) -> RunResult:
+        """Some proxies stream even when asked not to. Join the deltas of a server-sent-events reply."""
+        parts, usage, model = [], Usage(), None
+        for line in body.splitlines():
+            line = line.strip()
+            if not line.startswith("data:") or line == "data: [DONE]":
+                continue
+            try:
+                chunk = json.loads(line[5:].strip())
+            except json.JSONDecodeError:
+                continue
+            model = chunk.get("model") or model
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or choice.get("message") or {}
+                parts.append(_content(delta.get("content")))
+            if chunk.get("usage"):
+                u = chunk["usage"]
+                usage = Usage(
+                    input_tokens=as_int(u.get("prompt_tokens")), output_tokens=as_int(u.get("completion_tokens"))
+                )
+        if not parts:
+            return RunResult(False, error="empty streamed reply", raw=body[:2000], error_kind="failed")
+        return RunResult(True, text="".join(parts), usage=usage, model=routed or model, raw=body[:4000])
+
+
+def _content(value) -> str:
+    """Message content can be a string or a list of parts ({"type": "text", "text": ...})."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in value)
+    return str(value)

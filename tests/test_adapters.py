@@ -146,3 +146,24 @@ def test_missing_binary_reports_cleanly(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     res = CodexAdapter().run(RunRequest("x", tmp_path))
     assert not res.ok and "not found" in res.error
+
+
+def test_openai_compat_explains_bad_replies():
+    from agentforge.adapters.openai_compat import OpenAICompatAdapter
+
+    a = OpenAICompatAdapter()
+    html = a.parse_body("<!DOCTYPE html><html><body>FreeLLMAPI dashboard</body></html>")
+    assert not html.ok and "/v1" in html.error
+    err = a.parse_body('{"error": {"message": "Invalid API key"}}')
+    assert not err.ok and "Invalid API key" in err.error and err.error_kind == "auth"
+    odd = a.parse_body('{"result": "hi"}')
+    assert not odd.ok and "result" in odd.error
+    parts = a.parse_body('{"choices": [{"message": {"content": [{"type": "text", "text": "Hi"}]}}]}')
+    assert parts.ok and parts.text == "Hi" and parts.usage.input_tokens is None
+    sse = (
+        'data: {"model": "m", "choices": [{"delta": {"content": "O"}}]}\n\n'
+        'data: {"choices": [{"delta": {"content": "K"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}\n\n'
+        "data: [DONE]\n"
+    )
+    s = a.parse_body(sse)
+    assert s.ok and s.text == "OK" and s.usage.input_tokens == 5 and s.model == "m"
