@@ -21,6 +21,12 @@
     const parts = String(text || "").split(/```[a-zA-Z0-9_-]*\n?/);
     return parts.map((p, i) => (i % 2 ? `<pre><code>${esc(p.replace(/\n$/, ""))}</code></pre>` : inline(esc(p)))).join("");
   }
+  function tokenLine(u) {
+    const extra = [];
+    if (u.cache_read_tokens) extra.push("cache read " + tokens(u.cache_read_tokens));
+    if (u.cache_write_tokens) extra.push("cache write " + tokens(u.cache_write_tokens));
+    return `in ${tokens(u.input_tokens)}${extra.length ? " (+" + extra.join(", ") + ")" : ""} · out ${tokens(u.output_tokens)}`;
+  }
   function tokens(n) {
     if (n === null || n === undefined) return "unknown";
     if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
@@ -52,12 +58,12 @@
       meta.className = "meta";
       const time =
         m.elapsed_s !== undefined && m.elapsed_s !== null
-          ? `<span title="time for the whole answer${m.first_s !== undefined ? "; first words after " + m.first_s + "s" : ""}">${m.elapsed_s}s${m.first_s !== undefined ? " · first " + m.first_s + "s" : ""}</span>`
+          ? `<span title="${esc(timeTitle(m))}">${m.elapsed_s}s${m.first_s !== undefined ? " · first " + m.first_s + "s" : ""}</span>`
           : "";
       meta.innerHTML =
         `<span>${esc(m.provider || "")}${m.model ? " · " + esc(m.model) : ""}</span>` +
         time +
-        (m.usage ? `<span>in ${tokens(u.input_tokens)} · out ${tokens(u.output_tokens)}</span>` : "");
+        (m.usage ? `<span title="in = uncached input; cache read/write are counted separately">${tokenLine(u)}</span>` : "");
       const copy = document.createElement("button");
       copy.className = "icon-btn";
       copy.title = "Copy";
@@ -79,6 +85,26 @@
       div.appendChild(row);
     }
     return div;
+  }
+
+  // Where the time went, on one clock from the moment you pressed Enter.
+  function timeTitle(m) {
+    const t = m.timings;
+    if (!t) return "Time for the whole answer";
+    const rows = [
+      ["AgentForge started", t.startup],
+      ["set-up done", t.setup],
+      ["provider answered (connected)", t.connected],
+      ["first words", t.first_token],
+      ["provider finished", t.provider_done],
+      ["shown to you", m.elapsed_s],
+    ].filter((r) => typeof r[1] === "number");
+    let text = rows.map((r) => `${r[1]}s  ${r[0]}`).join("\n");
+    if (typeof t.connected === "number" && typeof t.startup === "number" && t.connected - t.startup > 5)
+      text += "\nMost of the wait was before the provider replied at all: that time is spent at the provider.";
+    else if (typeof t.first_token === "number" && typeof t.provider_done === "number" && t.provider_done - t.first_token < 0.3 && t.first_token - (t.connected || 0) > 5)
+      text += "\nThe provider sent the whole answer at once at the end (it did not stream).";
+    return text;
   }
 
   // Tool activity ("Read src/app.py", "shell rg add"): the last lines while the answer streams, folded afterwards.
@@ -260,23 +286,28 @@
   // ---------------------------------------------------------------- usage
   function renderUsage() {
     const u = state.usage;
-    const total = u && u.total ? (u.total.input_tokens || 0) + (u.total.output_tokens || 0) : null;
-    $("#tokens").textContent = "Tokens: " + (u && u.total && u.total.input_tokens !== null ? tokens(total) : "—");
+    const t = u && u.total;
+    const processed = t ? t.processed_tokens : null;
+    $("#tokens").textContent =
+      "Tokens: " + (processed === null || processed === undefined ? "—" : (t.partial ? "≥ " : "") + tokens(processed));
+    $("#tokens").title = t && t.partial ? "Lower bound: some runs did not report usage" : "Uncached input + cache read + cache write + output";
     const box = $("#usage-body");
     if (!u || !u.providers || !u.providers.length) {
       box.innerHTML = '<div class="empty">No runs recorded yet.</div>';
       return;
     }
     const max = Math.max(1, ...u.providers.map((p) => (p.input_tokens || 0) + (p.output_tokens || 0)));
-    let html = '<table><tr><th>Provider</th><th>Runs</th><th>In</th><th>Out</th><th>Cache</th></tr>';
+    let html = '<table><tr><th>Provider</th><th>Runs</th><th>In</th><th>Out</th><th>Cache read</th><th>Cache write</th></tr>';
     u.providers.forEach((p) => {
       const sum = (p.input_tokens || 0) + (p.output_tokens || 0);
       html +=
         `<tr><td>${esc(p.provider || "-")}${p.unmeasured_runs ? ` <span title="runs with unknown usage">(${p.unmeasured_runs}?)</span>` : ""}` +
         `<div class="bar"><div style="width:${Math.round((100 * sum) / max)}%"></div></div></td>` +
-        `<td>${p.runs}</td><td>${tokens(p.input_tokens)}</td><td>${tokens(p.output_tokens)}</td><td>${tokens(p.cache_read_tokens)}</td></tr>`;
+        `<td>${p.runs}</td><td>${tokens(p.input_tokens)}</td><td>${tokens(p.output_tokens)}</td><td>${tokens(p.cache_read_tokens)}</td><td>${tokens(p.cache_write_tokens)}</td></tr>`;
     });
-    html += `<tr><th>Total</th><th></th><th>${tokens(u.total.input_tokens)}</th><th>${tokens(u.total.output_tokens)}</th><th>${tokens(u.total.cache_read_tokens)}</th></tr></table>`;
+    html += `<tr><th>Total</th><th></th><th>${tokens(u.total.input_tokens)}</th><th>${tokens(u.total.output_tokens)}</th><th>${tokens(u.total.cache_read_tokens)}</th><th>${tokens(u.total.cache_write_tokens)}</th></tr></table>`;
+    if (u.total.partial) html += `<p class="note">Totals are a lower bound: ${u.total.unmeasured_runs} run(s) reported no usage (shown as —, never as 0).</p>`;
+    if (u.total.legacy_rows) html += `<p class="note">${u.total.legacy_rows} older row(s) were recorded before cache tokens were split out; their "In" may include cached tokens.</p>`;
     if (u.total.cost_usd) html += `<p class="note">API-equivalent cost reported by the CLIs: $${u.total.cost_usd.toFixed(4)} (subscriptions are not billed per token).</p>`;
     box.innerHTML = html;
   }

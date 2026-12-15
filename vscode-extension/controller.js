@@ -275,8 +275,8 @@ class ChatController {
         provider: data.provider,
         model: data.model || live.model,
         usage: data.usage,
-        elapsed_s: data.elapsed_s || live.elapsed_s,
       });
+      Object.assign(live, lib.answerTimes(live.elapsed_s, data));
     }
     this._save();
     this.host.post({ type: "replace", message: live });

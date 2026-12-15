@@ -179,7 +179,9 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
         model=pc.extra.get("model"),
     )
     res = adapters[provider].run(req)
-    ledger.record_usage(record.id, sid, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
+    ledger.record_usage(
+        record.id, sid, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:], usage_raw=res.usage_raw
+    )
     if not res.ok:
         ledger.finish_step(sid, "failed", detail=res.error)
         ledger.update_task(record.id, status="paused" if res.error_kind in ("quota", "auth", "timeout") else "failed")

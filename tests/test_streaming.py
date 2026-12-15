@@ -143,6 +143,8 @@ def test_openai_compat_streams(tmp_path, monkeypatch):
     assert _SSE.seen["stream"] is True and _SSE.seen["stream_options"] == {"include_usage": True}
     assert [e["text"] for e in events] == ["Hel", "lo"]
     assert res.ok and res.text == "Hello" and res.usage.input_tokens == 4 and res.usage.output_tokens == 2
+    t = res.timings
+    assert 0 <= t["connected"] <= t["first_token"] <= t["total"]
 
 
 def test_chat_speed_defaults_and_overrides(repo):
@@ -183,6 +185,8 @@ def test_cli_chat_stream_protocol(repo, tmp_path, monkeypatch, capsys):
     done = events[-1]
     assert done["type"] == "done" and done["ok"] and done["text"] == "add() subtracts."
     assert done["model"] == "sonnet" and isinstance(done["elapsed_s"], float)
+    t = done["timings"]  # one clock: set-up, then the provider's stages, never first token after the end
+    assert t["setup"] <= t["connected"] <= t["first_token"] <= t["total"] <= done["elapsed_s"] + 0.1
     assert done["usage"]["input_tokens"] == 30
 
 

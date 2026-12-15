@@ -248,26 +248,35 @@ def hint(provider: str, error: str | None) -> str | None:
 
 # ---------------------------------------------------------------- usage
 def usage_summary(ledger) -> dict:
+    """Token totals per provider. A field is null when no run reported it, and `partial` is true when some runs
+    reported nothing: then the totals are a lower bound, never an exact count."""
     rows = ledger.db.execute(
         "SELECT provider, COUNT(*) runs, SUM(measured) measured, SUM(input_tokens) i, SUM(output_tokens) o, "
-        "SUM(cache_read_tokens) cr, SUM(cache_write_tokens) cw, SUM(reasoning_tokens) r, SUM(cost_usd) c "
+        "SUM(cache_read_tokens) cr, SUM(cache_write_tokens) cw, SUM(reasoning_tokens) r, SUM(cost_usd) c, "
+        "SUM(CASE WHEN usage_version IS NULL THEN 1 ELSE 0 END) legacy "
         "FROM usage GROUP BY provider ORDER BY provider"
     ).fetchall()
     providers = []
     total = Usage()
+    unmeasured = legacy = 0
     for r in rows:
         u = Usage(r["i"], r["o"], r["cr"], r["cw"], r["r"], r["c"])
         total = total + u
+        missing = r["runs"] - (r["measured"] or 0)
+        unmeasured += missing
+        legacy += r["legacy"] or 0
         providers.append(
             {
                 "provider": r["provider"],
                 "runs": r["runs"],
-                "unmeasured_runs": r["runs"] - (r["measured"] or 0),
+                "unmeasured_runs": missing,
+                "partial": missing > 0,
                 "input_tokens": u.input_tokens,
                 "output_tokens": u.output_tokens,
                 "cache_read_tokens": u.cache_read_tokens,
                 "cache_write_tokens": u.cache_write_tokens,
                 "reasoning_tokens": u.reasoning_tokens,
+                "processed_tokens": _processed(u),
                 "cost_usd": u.cost_usd,
             }
         )
@@ -277,10 +286,24 @@ def usage_summary(ledger) -> dict:
             "input_tokens": total.input_tokens,
             "output_tokens": total.output_tokens,
             "cache_read_tokens": total.cache_read_tokens,
+            "cache_write_tokens": total.cache_write_tokens,
+            "reasoning_tokens": total.reasoning_tokens,
+            "processed_tokens": _processed(total),
             "cost_usd": total.cost_usd,
+            "unmeasured_runs": unmeasured,
+            "partial": unmeasured > 0,
+            "legacy_rows": legacy,
         },
-        "note": "Unknown usage is shown as null, never as zero. cost_usd is the API-equivalent price a CLI reports.",
+        "note": "input_tokens is uncached input; cache read and write are counted separately; output includes "
+        "reasoning. Null means not reported, never zero. partial means some runs reported nothing, so totals are a "
+        "lower bound. cost_usd is the API-equivalent price a CLI reports, not a subscription charge. legacy_rows "
+        "were recorded before 0.4.1 and keep the provider's own input semantics.",
     }
+
+
+def _processed(u: Usage) -> int | None:
+    parts = [u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens]
+    return None if all(p is None for p in parts) else sum(p or 0 for p in parts)
 
 
 # ---------------------------------------------------------------- chat
@@ -334,8 +357,20 @@ def chat(
     )
     if on_event is not None:
         on_event({"type": "start", "provider": provider, "model": speed["model"]})
+    setup_s = round(time.monotonic() - started, 2)
     res = adapters[provider].run(req)
-    ledger.record_usage(record.id, step, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
+    provider_s = time.monotonic()
+    cost = ledger.record_usage(
+        record.id,
+        step,
+        provider,
+        res.usage,
+        model=res.model,
+        raw=(res.raw or "")[-4000:],
+        usage_raw=res.usage_raw,
+        resumed_session=resume,
+        cumulative_cost=adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
+    )
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     u = res.usage
     return {
@@ -345,14 +380,22 @@ def chat(
         "session_id": res.session_id,
         "model": res.model or speed["model"],
         "elapsed_s": round(time.monotonic() - started, 1),
+        # One clock (this process): AgentForge set-up, then the provider run measured from its start.
+        "timings": {
+            "setup": setup_s,
+            **{k: round(setup_s + v, 2) for k, v in (res.timings or {}).items()},
+            "record": round(time.monotonic() - provider_s, 2),
+        },
         "error": hint(provider, res.error),
         "error_kind": res.error_kind,
         "usage": {
             "input_tokens": u.input_tokens,
             "output_tokens": u.output_tokens,
             "cache_read_tokens": u.cache_read_tokens,
+            "cache_write_tokens": u.cache_write_tokens,
             "reasoning_tokens": u.reasoning_tokens,
-            "cost_usd": u.cost_usd,
+            "cost_usd": cost,  # this message's share; a resumed Claude run reports the conversation total
+            "reported_cost_usd": u.cost_usd,
         },
     }
 

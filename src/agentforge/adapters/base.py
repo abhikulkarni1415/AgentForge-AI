@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +48,9 @@ class RunResult:
     error: str | None = None
     error_kind: str | None = None  # quota | auth | timeout | failed
     raw: str = ""
+    usage_raw: dict | None = None  # the provider's usage object, verbatim
+    # Seconds from the start of run(): "connected" (HTTP headers or first CLI output), "first_token", "total".
+    timings: dict = field(default_factory=dict)
 
 
 def classify(text: str) -> str:
@@ -96,6 +100,9 @@ class Adapter:
                 env=self.env(),
                 capture_output=True,
                 text=True,
+                # Provider CLIs print UTF-8; Windows would otherwise decode with its ANSI code page and fail.
+                encoding="utf-8",
+                errors="replace",
                 timeout=req.timeout_s,
                 stdin=subprocess.DEVNULL,
             )
@@ -139,10 +146,15 @@ class Adapter:
         timer = threading.Timer(req.timeout_s, _kill)
         timer.start()
         out: list[str] = []
+        t0 = time.monotonic()
+        timings: dict = {}
         try:
             for line in proc.stdout:
                 out.append(line)
+                timings.setdefault("connected", round(time.monotonic() - t0, 2))
                 for ev in self.stream_events(line):
+                    if ev.get("type") == "text":
+                        timings.setdefault("first_token", round(time.monotonic() - t0, 2))
                     try:
                         req.on_event(ev)
                     except Exception:  # a broken listener must not break the run
@@ -160,6 +172,7 @@ class Adapter:
         result = self.parse(stdout, stderr, proc.returncode)
         if not result.ok and result.error_kind is None:
             result.error_kind = classify(f"{result.error}\n{stderr}\n{stdout[-2000:]}")
+        result.timings = {**timings, "total": round(time.monotonic() - t0, 2)}
         return result
 
 

@@ -126,7 +126,8 @@ def _print_outcome(led, out) -> None:
     print(f"{out.task_id}: {out.status}. {out.detail}")
     print(
         f"  tokens in {_fmt(u.input_tokens)}, out {_fmt(u.output_tokens)}, cache read "
-        f"{_fmt(u.cache_read_tokens)}, API-equivalent cost {_fmt(u.cost_usd)} USD"
+        f"{_fmt(u.cache_read_tokens)}, cache write {_fmt(u.cache_write_tokens)}, "
+        f"API-equivalent cost {_fmt(u.cost_usd)} USD"
     )
     missing = led.unmeasured_runs(out.task_id)
     if missing:
@@ -517,11 +518,11 @@ def cmd_usage(args) -> int:
 
     cfg, led = _console_open(args)
     data = usage_summary(led)
-    lines = [f"{'provider':<12}{'runs':>6}{'in':>14}{'out':>12}{'cache read':>14}{'unmeasured':>12}"]
+    lines = [f"{'provider':<12}{'runs':>6}{'in':>14}{'out':>12}{'cache read':>14}{'cache write':>14}{'unmeasured':>12}"]
     for p in data["providers"]:
         lines.append(
             f"{p['provider'] or '-':<12}{p['runs']:>6}{_fmt(p['input_tokens']):>14}{_fmt(p['output_tokens']):>12}"
-            f"{_fmt(p['cache_read_tokens']):>14}{p['unmeasured_runs']:>12}"
+            f"{_fmt(p['cache_read_tokens']):>14}{_fmt(p['cache_write_tokens']):>14}{p['unmeasured_runs']:>12}"
         )
     _emit(data, args.json, "\n".join(lines))
     return 0

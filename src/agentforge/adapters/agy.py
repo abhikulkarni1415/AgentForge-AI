@@ -42,7 +42,8 @@ class AntigravityAdapter(Adapter):
         return RunResult(
             ok=ok,
             text=str(data.get("response") or ""),
-            usage=usage,
+            usage=usage,  # field names are not documented; anything missing stays unknown
+            usage_raw=u or None,
             session_id=data.get("conversation_id"),
             error=None if ok else f"status {status or returncode}: {str(data.get('response') or stderr)[:400]}",
             raw=stdout,

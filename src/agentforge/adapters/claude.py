@@ -11,7 +11,8 @@ from .base import Adapter, RunRequest, RunResult
 class ClaudeAdapter(Adapter):
     name = "claude"
     binary = "claude"
-    capabilities = {"edit": True, "resume": True, "usage": True, "cost": True}
+    # On a resumed run Claude Code reports the whole conversation's cost, earlier runs included (documented).
+    capabilities = {"edit": True, "resume": True, "usage": True, "cost": True, "cumulative_cost_on_resume": True}
 
     def build_command(self, req: RunRequest) -> list[str]:
         cmd = [self.binary, "-p", req.prompt]
@@ -82,6 +83,7 @@ class ClaudeAdapter(Adapter):
             text=str(data.get("result") or ""),
             usage=usage,
             session_id=data.get("session_id"),
+            usage_raw={**u, "total_cost_usd": data.get("total_cost_usd")} if u or data.get("total_cost_usd") else None,
             error=None if ok else str(data.get("result") or data.get("subtype") or stderr)[:500],
             raw=stdout,
         )

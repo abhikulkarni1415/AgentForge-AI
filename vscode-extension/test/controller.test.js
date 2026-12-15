@@ -96,8 +96,7 @@ test("answers stream in: live text, tool activity, time per answer, partial text
   const a = c.session().messages.at(-1);
   assert.strictEqual(a.text, "add() subtracts.");
   assert.deepStrictEqual(a.activity, ["Read src/calc.py"]);
-  assert.strictEqual(a.elapsed_s, 4.2);
-  assert.ok(a.first_s >= 0 && a.live === undefined);
+  assert.ok(a.elapsed_s >= 0 && a.live === undefined);
   assert.ok(host.posted.some((m) => m.type === "replace" && m.message.ts === a.ts));
   assert.strictEqual(c.session().lastProvider, "claude");
   await c.send("more", "claude", "ask");
@@ -106,6 +105,16 @@ test("answers stream in: live text, tool activity, time per answer, partial text
   assert.match(stopped.text, /stopped/);
   assert.strictEqual(lib.parseEvent("not json"), null);
   assert.strictEqual(lib.parseEvent('{"no":"type"}'), null);
+});
+
+test("answer times use one clock, so first words never come after the total", () => {
+  // The CLI ran 47.1s and its first token came at 46.9s; the panel waited 47.4s in all (0.3s Python start-up).
+  const t = lib.answerTimes(47.4, { elapsed_s: 47.1, timings: { setup: 0.1, connected: 46.8, first_token: 46.9, total: 47.0 } });
+  assert.strictEqual(t.elapsed_s, 47.4);
+  assert.strictEqual(t.first_s, 47.2);
+  assert.ok(t.first_s <= t.elapsed_s);
+  assert.deepStrictEqual(t.timings, { startup: 0.3, setup: 0.4, connected: 47.1, first_token: 47.2, provider_done: 47.3 });
+  assert.deepStrictEqual(lib.answerTimes(3, {}), { elapsed_s: 3 }); // an older CLI without timings
 });
 
 test("stop ends the whole process tree on Windows", async () => {

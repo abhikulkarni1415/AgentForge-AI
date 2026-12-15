@@ -87,16 +87,43 @@ def test_codex_parse_and_sandbox(tmp_path):
     ad = CodexAdapter()
     r = ad.parse(CODEX_OK, "", 0)
     assert r.ok and r.session_id == "th-9" and r.text == "OK"
+    # normalised: Codex counts cached tokens inside input_tokens (300 = 100 uncached + 200 cached); raw is kept
     assert (r.usage.input_tokens, r.usage.cache_read_tokens, r.usage.output_tokens, r.usage.reasoning_tokens) == (
-        300,
+        100,
         200,
         7,
         3,
     )
+    assert r.usage_raw["turns"][0]["input_tokens"] == 300
     assert "read-only" in ad.build_command(RunRequest("x", tmp_path, read_only=True))
     assert "workspace-write" in ad.build_command(RunRequest("x", tmp_path))
     resume = ad.build_command(RunRequest("x", tmp_path, resume_session="th-9"))
-    assert resume[:4] == ["codex", "exec", "resume", "th-9"]
+    # exec options before `resume`, then the session id and the prompt last
+    assert resume[-3:] == ["resume", "th-9", "x"] and resume.index("--sandbox") < resume.index("resume")
+
+
+def test_cli_output_is_decoded_as_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    """Windows decodes with its ANSI code page by default; a stray byte must not crash the parse (B1)."""
+    import stat
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub = bindir / "codex"
+    good = CODEX_OK.replace("'", "")
+    stub.write_text("#!/bin/sh\nprintf 'caf\\303\\251 \\377\\n'\ncat <<'EOF'\n" + good + "\nEOF\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    seen = {}
+    real_run = __import__("subprocess").run
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real_run(*a, **k)
+
+    monkeypatch.setattr("agentforge.adapters.base.subprocess.run", spy)
+    res = CodexAdapter().run(RunRequest("x", tmp_path, read_only=True))
+    assert seen.get("encoding") == "utf-8" and seen.get("errors") == "replace"
+    assert res.ok and res.text == "OK"
 
 
 def test_codex_failed_turn():

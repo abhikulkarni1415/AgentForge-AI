@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
-from ..usage import Usage, as_int
+from ..usage import Usage, from_openai_style
 from .base import Adapter, RunRequest, RunResult, classify
 
 
@@ -41,8 +42,12 @@ class OpenAICompatAdapter(Adapter):
             method="POST",
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
         )
+        t0 = time.monotonic()
+        timings: dict = {}
         try:
             with urllib.request.urlopen(http, timeout=req.timeout_s) as resp:
+                # urlopen returns once the response headers arrived: everything before is connection + provider queue.
+                timings["connected"] = round(time.monotonic() - t0, 2)
                 routed = resp.headers.get("X-Routed-Via")
                 if req.on_event is None:
                     raw = resp.read().decode()
@@ -52,6 +57,7 @@ class OpenAICompatAdapter(Adapter):
                         line = chunk.decode("utf-8", errors="replace")
                         lines.append(line)
                         for ev in _sse_events(line):
+                            timings.setdefault("first_token", round(time.monotonic() - t0, 2))
                             try:
                                 req.on_event(ev)
                             except Exception:  # a broken listener must not break the run
@@ -68,7 +74,11 @@ class OpenAICompatAdapter(Adapter):
                 "Change the address with `agentforge providers set <name> --base-url ...`.",
                 error_kind="failed",
             )
-        return self.parse_body(raw, routed)
+        result = self.parse_body(raw, routed)
+        if req.on_event is None and result.ok:
+            timings["first_token"] = round(time.monotonic() - t0, 2)  # the whole reply arrives at once
+        result.timings = {**timings, "total": round(time.monotonic() - t0, 2)}
+        return result
 
     def parse_body(self, raw: str, routed: str | None = None) -> RunResult:
         body = (raw or "").strip()
@@ -104,12 +114,18 @@ class OpenAICompatAdapter(Adapter):
                 error_kind="failed",
             )
         u = data.get("usage") or {}
-        usage = Usage(input_tokens=as_int(u.get("prompt_tokens")), output_tokens=as_int(u.get("completion_tokens")))
-        return RunResult(True, text=text, usage=usage, model=routed or data.get("model"), raw=body[:4000])
+        return RunResult(
+            True,
+            text=text,
+            usage=from_openai_style(u),
+            model=routed or data.get("model"),
+            raw=body[:4000],
+            usage_raw=u or None,
+        )
 
     def _parse_stream(self, body: str, routed: str | None) -> RunResult:
         """Some proxies stream even when asked not to. Join the deltas of a server-sent-events reply."""
-        parts, usage, model = [], Usage(), None
+        parts, usage, model, raw_usage = [], Usage(), None, None
         for line in body.splitlines():
             line = line.strip()
             if not line.startswith("data:") or line == "data: [DONE]":
@@ -123,13 +139,13 @@ class OpenAICompatAdapter(Adapter):
                 delta = choice.get("delta") or choice.get("message") or {}
                 parts.append(_content(delta.get("content")))
             if chunk.get("usage"):
-                u = chunk["usage"]
-                usage = Usage(
-                    input_tokens=as_int(u.get("prompt_tokens")), output_tokens=as_int(u.get("completion_tokens"))
-                )
+                raw_usage = chunk["usage"]
+                usage = from_openai_style(raw_usage)
         if not parts:
             return RunResult(False, error="empty streamed reply", raw=body[:2000], error_kind="failed")
-        return RunResult(True, text="".join(parts), usage=usage, model=routed or model, raw=body[:4000])
+        return RunResult(
+            True, text="".join(parts), usage=usage, model=routed or model, raw=body[:4000], usage_raw=raw_usage
+        )
 
 
 def _content(value) -> str:

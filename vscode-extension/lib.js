@@ -190,6 +190,20 @@ function parseEvent(line) {
   }
 }
 
+// Put the panel's and the CLI's timings on one clock. waited_s is what the user waited (panel clock); the CLI
+// reports its own stages from its start, so start-up (Python launch, imports, exit) is the difference.
+function answerTimes(waitedS, data) {
+  const t = (data && data.timings) || {};
+  const py = data && typeof data.elapsed_s === "number" ? data.elapsed_s : null;
+  const startup = py === null ? null : Math.max(0, Math.round((waitedS - py) * 10) / 10);
+  const out = { elapsed_s: waitedS };
+  if (startup === null) return out;
+  const at = (v) => (typeof v === "number" ? Math.round((startup + v) * 10) / 10 : undefined);
+  out.first_s = at(t.first_token);
+  out.timings = { startup, setup: at(t.setup), connected: at(t.connected), first_token: out.first_s, provider_done: at(t.total) };
+  return out;
+}
+
 function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = process.platform } = {}) {
   let proc;
   let out = "";
@@ -237,6 +251,7 @@ function formatTokens(n) {
 module.exports.STATUS_WORDS = STATUS_WORDS;
 module.exports.SLASH = SLASH;
 Object.assign(module.exports, {
+  answerTimes,
   formatTokens,
   newSession,
   parseJson,

@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .usage import Usage
+from .usage import USAGE_VERSION, Usage
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -51,6 +51,18 @@ class Ledger:
                 if "locked" not in str(exc) or attempt == 49:
                     raise
                 time.sleep(0.1)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a ledger was created. Old rows keep NULL there."""
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(usage)")}
+        for col, kind in (("usage_raw", "TEXT"), ("reported_cost_usd", "REAL"), ("usage_version", "INTEGER")):
+            if col not in have:
+                try:
+                    self.db.execute(f"ALTER TABLE usage ADD COLUMN {col} {kind}")
+                except sqlite3.OperationalError as exc:  # another process added it first
+                    if "duplicate column" not in str(exc):
+                        raise
 
     def close(self) -> None:
         self.db.close()
@@ -117,11 +129,33 @@ class Ledger:
         return self.db.execute("SELECT * FROM steps WHERE task_id=? ORDER BY id", (task_id,)).fetchall()
 
     # usage and gates
-    def record_usage(self, task_id, step_id, provider, usage: Usage, model=None, raw=None) -> None:
+    def record_usage(
+        self,
+        task_id,
+        step_id,
+        provider,
+        usage: Usage,
+        model=None,
+        raw=None,
+        usage_raw: dict | None = None,
+        resumed_session: str | None = None,
+        cumulative_cost: bool = False,
+    ) -> float | None:
+        """Record one provider call. Returns the cost stored for this call.
+
+        A provider that reports a conversation's running cost on resume (Claude Code) has that figure kept as
+        reported_cost_usd; cost_usd is this call's share: the difference to the previous call in the same session.
+        Without that previous figure the share is unknown (None), never the cumulative total."""
+        reported = usage.cost_usd
+        cost = reported
+        if cumulative_cost and resumed_session and reported is not None:
+            prev = self.last_reported_cost(provider, resumed_session)
+            cost = round(reported - prev, 10) if prev is not None and reported >= prev else None
         self.db.execute(
             "INSERT INTO usage(task_id,step_id,provider,model,input_tokens,output_tokens,"
-            "cache_read_tokens,cache_write_tokens,reasoning_tokens,cost_usd,measured,raw,ts)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "cache_read_tokens,cache_write_tokens,reasoning_tokens,cost_usd,measured,raw,ts,"
+            "usage_raw,reported_cost_usd,usage_version)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 task_id,
                 step_id,
@@ -132,12 +166,24 @@ class Ledger:
                 usage.cache_read_tokens,
                 usage.cache_write_tokens,
                 usage.reasoning_tokens,
-                usage.cost_usd,
+                cost,
                 int(usage.measured),
                 raw,
                 time.time(),
+                json.dumps(usage_raw) if usage_raw else None,
+                reported,
+                USAGE_VERSION,
             ),
         )
+        return cost
+
+    def last_reported_cost(self, provider: str, session_id: str) -> float | None:
+        row = self.db.execute(
+            "SELECT u.reported_cost_usd FROM usage u JOIN steps s ON s.id = u.step_id "
+            "WHERE u.provider=? AND s.session_id=? AND u.reported_cost_usd IS NOT NULL ORDER BY u.id DESC LIMIT 1",
+            (provider, session_id),
+        ).fetchone()
+        return row[0] if row else None
 
     def task_usage(self, task_id: str) -> Usage:
         total = Usage()
