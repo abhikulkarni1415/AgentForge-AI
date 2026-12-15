@@ -41,7 +41,16 @@ class Ledger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        # Two processes (a background run and a status call) can open a new ledger at the same moment.
+        # Switching to WAL needs a moment of exclusive access, which SQLite reports as "locked" without waiting.
+        for attempt in range(50):
+            try:
+                self.db.executescript(SCHEMA)
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or attempt == 49:
+                    raise
+                time.sleep(0.1)
 
     def close(self) -> None:
         self.db.close()

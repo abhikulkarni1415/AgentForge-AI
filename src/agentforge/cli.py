@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -134,13 +135,34 @@ def _print_outcome(led, out) -> None:
 def cmd_status(args) -> int:
     root = _root(args)
     cfg, led = _open(root)
-    return _print_status(led, args.task_id)
+    return _print_status(led, args.task_id, args.json)
 
 
-def _print_status(led, task_id) -> int:
+def _print_status(led, task_id, as_json: bool = False) -> int:
     rows = [led.task(task_id)] if task_id else led.tasks()
     if task_id:
         rows += [r for r in led.tasks() if r["id"].startswith(f"{task_id}--")]
+    if as_json:
+        items = []
+        for r in filter(None, rows):
+            u = led.task_usage(r["id"])
+            item = {
+                "id": r["id"],
+                "status": r["status"],
+                "branch": r["branch"],
+                "worktree": r["worktree"],
+                "tags": json.loads(r["tags"] or "[]"),
+                "input_tokens": u.input_tokens,
+                "output_tokens": u.output_tokens,
+                "updated": r["updated"],
+            }
+            if task_id:
+                item["steps"] = [
+                    {k: s[k] for k in ("name", "attempt", "status", "provider", "detail")} for s in led.steps(r["id"])
+                ]
+            items.append(item)
+        print(json.dumps(items, indent=1))
+        return 0
     for r in filter(None, rows):
         u = led.task_usage(r["id"])
         tokens = f"in {_fmt(u.input_tokens):>10} out {_fmt(u.output_tokens):>9}"
@@ -317,7 +339,58 @@ def cmd_ws_resume(args) -> int:
 
 def cmd_ws_status(args) -> int:
     cfg, led = _ws_open(args)
-    return _print_status(led, args.task_id)
+    return _print_status(led, args.task_id, args.json)
+
+
+def cmd_ws_ask(args) -> int:
+    from .planner import PlanError, make_plan
+
+    cfg, led = _ws_open(args)
+    request = " ".join(args.request)
+    try:
+        spec, path = make_plan(cfg, led, build_adapters(cfg), request)
+    except PlanError as exc:
+        sys.exit(f"planning failed: {exc}")
+    print(f"Plan written to {path}\n")
+    print(path.read_text(encoding="utf-8"))
+    if not args.yes:
+        print(f"Nothing has run yet. Check the plan, edit it if needed, then run:\n  agentforge workspace run {path}")
+        return 0
+    out = WorkspaceRunner(cfg, led, build_adapters(cfg)).run(spec)
+    _print_ws_outcome(led, spec.id, out)
+    return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+# ---------------------------------------------------------------- MCP server
+def cmd_mcp_serve(args) -> int:
+    from .mcp_server import Server
+
+    for stream in (sys.stdin, sys.stdout):
+        with contextlib.suppress(AttributeError, ValueError):
+            stream.reconfigure(encoding="utf-8")
+    return Server(_ws_root(args)).serve()
+
+
+def cmd_mcp_config(args) -> int:
+    from .mcp_server import client_config
+
+    root = _ws_root(args)
+    entry = client_config(root)
+    claude = {"mcpServers": {"agentforge": entry}}
+    print("Claude Code (.mcp.json in the project folder, or `claude mcp add`):")
+    print(json.dumps(claude, indent=2))
+    print("\nCodex (~/.codex/config.toml; shared by the Codex CLI and IDE extension):")
+    print("[mcp_servers.agentforge]")
+    print(f"command = {json.dumps(entry['command'])}")
+    print("args = [" + ", ".join(json.dumps(a) for a in entry["args"]) + "]")
+    print("tool_timeout_sec = 900  # planning makes one model call")
+    if args.write:
+        path = root / ".mcp.json"
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data.setdefault("mcpServers", {})["agentforge"] = entry
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        print(f"\nWrote {path}. Claude Code asks you to approve project MCP servers the first time.")
+    return 0
 
 
 def _print_ws_outcome(led, task_id, out) -> None:
@@ -355,6 +428,7 @@ def main(argv=None) -> int:
     rs.set_defaults(fn=cmd_resume)
     s = sub.add_parser("status", help="list tasks, or show one task's steps")
     s.add_argument("task_id", nargs="?")
+    s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
     sub.add_parser("bench", help="cost per verified task by arm tag").set_defaults(fn=cmd_bench)
     h = sub.add_parser("handoff", help="search handoffs")
@@ -385,7 +459,18 @@ def main(argv=None) -> int:
     wrs.set_defaults(fn=cmd_ws_resume)
     wst = wsub.add_parser("status", help="list tasks, or show one multi-repo task and its parts")
     wst.add_argument("task_id", nargs="?")
+    wst.add_argument("--json", action="store_true")
     wst.set_defaults(fn=cmd_ws_status)
+    wk = wsub.add_parser("ask", help="plan a change across repositories from one plain-language request")
+    wk.add_argument("request", nargs="+")
+    wk.add_argument("--yes", action="store_true", help="run the plan straight away instead of only writing it")
+    wk.set_defaults(fn=cmd_ws_ask)
+    m = sub.add_parser("mcp", help="MCP server for Claude Code, Codex and other MCP clients")
+    msub = m.add_subparsers(dest="mcmd", required=True)
+    msub.add_parser("serve", help="serve MCP over stdio (started by the client)").set_defaults(fn=cmd_mcp_serve)
+    mc = msub.add_parser("config", help="print client configuration for this project")
+    mc.add_argument("--write", action="store_true", help="also write .mcp.json in this folder for Claude Code")
+    mc.set_defaults(fn=cmd_mcp_config)
     args = p.parse_args(argv)
     return args.fn(args)
 
