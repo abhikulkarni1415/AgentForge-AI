@@ -178,7 +178,19 @@ function parseJson(out) {
 }
 
 // Spawn the CLI. Returns { done: Promise<{code, out}>, kill() }. `spawn` is injectable for tests.
-function spawnCli(spawn, command, argv, { cwd, env, input, onData } = {}) {
+// Parse one line of `agentforge chat --stream` output; anything that is not an event object is ignored.
+function parseEvent(line) {
+  const t = String(line || "").trim();
+  if (!t.startsWith("{")) return null;
+  try {
+    const ev = JSON.parse(t);
+    return ev && typeof ev.type === "string" ? ev : null;
+  } catch {
+    return null;
+  }
+}
+
+function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = process.platform } = {}) {
   let proc;
   let out = "";
   const done = new Promise((resolve) => {
@@ -199,7 +211,20 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData } = {}) {
     if (input !== undefined) proc.stdin.end(input);
     else proc.stdin.end();
   });
-  return { done, kill: () => proc && proc.kill() };
+  // Stop the whole process tree: on Windows the provider CLI is a child of Python and would keep running.
+  const kill = () => {
+    if (!proc) return;
+    if (platform === "win32" && proc.pid) {
+      try {
+        spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    proc.kill();
+  };
+  return { done, kill };
 }
 
 function formatTokens(n) {
@@ -215,6 +240,7 @@ Object.assign(module.exports, {
   formatTokens,
   newSession,
   parseJson,
+  parseEvent,
   parsePlanPath,
   parseSlash,
   sessionTitle,
@@ -224,7 +250,7 @@ Object.assign(module.exports, {
   taskToml,
 });
 
-const MIN_CLI = "0.3.0";
+const MIN_CLI = "0.4.0";
 
 // True when a version like "0.3.0.dev0" is at least `min` (compares the numeric parts only).
 function versionAtLeast(version, min = MIN_CLI) {

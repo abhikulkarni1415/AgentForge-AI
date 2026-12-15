@@ -208,21 +208,79 @@ class ChatController {
     const s = this.session();
     // "auto" keeps talking to the provider that answered last, so the conversation can continue.
     const chosen = provider === "auto" ? s.lastProvider || "auto" : provider;
-    const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--json"];
+    const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--stream"];
     if (s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
     this._begin(chosen === "auto" ? "AgentForge" : chosen);
-    this.current = this.host.run(args, { input: text });
+    const started = this.host.now();
+    const live = this._add({ role: "assistant", text: "", provider: chosen === "auto" ? "" : chosen, live: true, activity: [] });
+    let data = null;
+    let pending = "";
+    let timer = null;
+    const flush = () => {
+      timer = null;
+      this.host.post({ type: "live", message: live });
+    };
+    const later = () => {
+      if (!timer) timer = setTimeout(flush, 60); // at most ~16 repaints a second
+    };
+    const onEvent = (ev) => {
+      if (ev.type === "start") {
+        live.provider = ev.provider;
+        live.model = ev.model || undefined;
+      } else if (ev.type === "text") {
+        if (live.first_s === undefined) live.first_s = Math.round((this.host.now() - started) / 100) / 10;
+        live.text += ev.text;
+      } else if (ev.type === "turn") {
+        if (live.text && !live.text.endsWith("\n\n")) live.text += "\n\n";
+      } else if (ev.type === "tool" || ev.type === "status") {
+        live.activity.push(ev.type === "tool" ? `${ev.name}${ev.detail ? " " + ev.detail : ""}` : ev.text);
+        live.activity = live.activity.slice(-40);
+      } else if (ev.type === "done") {
+        data = ev;
+        return;
+      }
+      later();
+    };
+    this.current = this.host.run(args, {
+      input: text,
+      onData: (chunk) => {
+        pending += chunk;
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) {
+          const ev = lib.parseEvent(line);
+          if (ev) onEvent(ev);
+        }
+      },
+    });
     const res = await this.current.done;
-    const stopped = res.code === 130;
+    if (timer) clearTimeout(timer);
+    const tail = lib.parseEvent(pending);
+    if (tail) onEvent(tail);
     this._end();
-    const data = lib.parseJson(res.out);
-    if (stopped) return this._add({ role: "system", text: "Stopped." });
-    if (!data) return this._add({ role: "error", text: res.out.trim() || "No answer." });
-    if (!data.ok) return this._add({ role: "error", text: data.error || "The provider failed.", provider: data.provider });
-    if (data.session_id) s.providerSessions[data.provider] = data.session_id;
-    s.lastProvider = data.provider;
-    this._add({ role: "assistant", text: data.text, provider: data.provider, model: data.model, usage: data.usage });
-    await this.refreshUsage();
+    delete live.live;
+    live.elapsed_s = Math.round((this.host.now() - started) / 100) / 10;
+    if (res.code === 130) {
+      if (!live.text) Object.assign(live, { role: "system", text: "Stopped." });
+      else live.text += "\n\n_(stopped)_";
+    } else if (!data) {
+      Object.assign(live, { role: "error", text: res.out.trim() || "No answer." });
+    } else if (!data.ok) {
+      Object.assign(live, { role: "error", text: data.error || "The provider failed.", provider: data.provider });
+    } else {
+      if (data.session_id) s.providerSessions[data.provider] = data.session_id;
+      s.lastProvider = data.provider;
+      Object.assign(live, {
+        text: data.text || live.text,
+        provider: data.provider,
+        model: data.model || live.model,
+        usage: data.usage,
+        elapsed_s: data.elapsed_s || live.elapsed_s,
+      });
+    }
+    this._save();
+    this.host.post({ type: "replace", message: live });
+    if (data && data.ok) await this.refreshUsage();
   }
 
   async plan(text) {

@@ -160,7 +160,8 @@ test("panel HTML has a strict CSP and every element the script uses", () => {
 });
 
 test("CLI version check", () => {
-  assert.ok(lib.versionAtLeast("0.3.0.dev0"));
+  assert.ok(lib.versionAtLeast("0.4.0.dev0"));
+  assert.ok(!lib.versionAtLeast("0.3.0.dev0"));
   assert.ok(lib.versionAtLeast("1.0.0\n"));
   assert.ok(!lib.versionAtLeast("0.1.0.dev0"));
   assert.ok(!lib.versionAtLeast(""));

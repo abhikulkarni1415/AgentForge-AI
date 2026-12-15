@@ -32,9 +32,15 @@ function fakeHost({ state = "on", replies = [] } = {}) {
   return host;
 }
 
+const lines = (...events) => events.map((e) => JSON.stringify(e)).join("\n") + "\n";
 const CHAT_OK = (provider, sid) => ({
   code: 0,
-  out: JSON.stringify({ ok: true, text: "Hi", provider, session_id: sid, usage: { input_tokens: 10, output_tokens: 2 } }),
+  out: lines(
+    { type: "start", provider, model: "sonnet" },
+    { type: "text", text: "H" },
+    { type: "text", text: "i" },
+    { type: "done", ok: true, text: "Hi", provider, session_id: sid, elapsed_s: 1.5, usage: { input_tokens: 10, output_tokens: 2 } },
+  ),
 });
 const USAGE = { code: 0, out: JSON.stringify({ providers: [], total: {} }) };
 
@@ -62,13 +68,57 @@ test("errors, off state and stop are shown, not swallowed", async () => {
   assert.strictEqual(off.calls.length, 0);
 
   const host = fakeHost({
-    replies: [{ code: 2, out: JSON.stringify({ ok: false, error: "provider 'x' cannot be used: not installed" }) }, { code: 130, out: "" }],
+    replies: [{ code: 2, out: lines({ type: "done", ok: false, error: "provider 'x' cannot be used: not installed" }) }, { code: 130, out: "" }],
   });
   const c = new ChatController(host);
   await c.send("hi", "x", "ask");
   assert.strictEqual(c.session().messages[1].role, "error");
   await c.send("again", "x", "ask");
   assert.strictEqual(c.session().messages.at(-1).text, "Stopped.");
+});
+
+test("answers stream in: live text, tool activity, time per answer, partial text kept on stop", async () => {
+  const stream = {
+    code: 0,
+    out: lines(
+      { type: "start", provider: "claude", model: "sonnet" },
+      { type: "tool", name: "Read", detail: "src/calc.py" },
+      { type: "turn" },
+      { type: "text", text: "add() " },
+      { type: "text", text: "subtracts." },
+      { type: "done", ok: true, text: "add() subtracts.", provider: "claude", model: "sonnet", session_id: "s1", elapsed_s: 4.2, usage: { input_tokens: 5, output_tokens: 1 } },
+    ),
+  };
+  const host = fakeHost({ replies: [stream, USAGE, { code: 130, out: lines({ type: "text", text: "Partial" }) }] });
+  const c = new ChatController(host);
+  await c.send("why?", "claude", "ask");
+  assert.ok(host.calls[0].args.includes("--stream"));
+  const a = c.session().messages.at(-1);
+  assert.strictEqual(a.text, "add() subtracts.");
+  assert.deepStrictEqual(a.activity, ["Read src/calc.py"]);
+  assert.strictEqual(a.elapsed_s, 4.2);
+  assert.ok(a.first_s >= 0 && a.live === undefined);
+  assert.ok(host.posted.some((m) => m.type === "replace" && m.message.ts === a.ts));
+  assert.strictEqual(c.session().lastProvider, "claude");
+  await c.send("more", "claude", "ask");
+  const stopped = c.session().messages.at(-1);
+  assert.match(stopped.text, /^Partial/);
+  assert.match(stopped.text, /stopped/);
+  assert.strictEqual(lib.parseEvent("not json"), null);
+  assert.strictEqual(lib.parseEvent('{"no":"type"}'), null);
+});
+
+test("stop ends the whole process tree on Windows", async () => {
+  const spawned = [];
+  const fakeSpawn = (cmd, args) => {
+    spawned.push([cmd, ...args]);
+    const ee = new (require("events"))();
+    const stream = () => Object.assign(new (require("events"))(), { end() {} });
+    return Object.assign(ee, { pid: 42, stdout: stream(), stderr: stream(), stdin: stream(), kill() {} });
+  };
+  const run = lib.spawnCli(fakeSpawn, "python", ["-m", "agentforge"], { platform: "win32" });
+  run.kill();
+  assert.deepStrictEqual(spawned[1], ["taskkill", "/pid", "42", "/T", "/F"]);
 });
 
 test("slash commands", async () => {

@@ -27,13 +27,14 @@ class OpenAICompatAdapter(Adapter):
     def run(self, req: RunRequest) -> RunResult:
         base = self._cfg("base_url", "http://localhost:3001/v1").rstrip("/")
         key = os.environ.get(self._cfg("api_key_env", "FREELLMAPI_KEY"), "")
-        body = json.dumps(
-            {
-                "model": req.model or self._cfg("model", "auto"),
-                "messages": [{"role": "user", "content": req.prompt}],
-                "stream": False,
-            }
-        ).encode()
+        payload = {
+            "model": req.model or self._cfg("model", "auto"),
+            "messages": [{"role": "user", "content": req.prompt}],
+            "stream": req.on_event is not None,
+        }
+        if req.on_event is not None:
+            payload["stream_options"] = {"include_usage": True}
+        body = json.dumps(payload).encode()
         http = urllib.request.Request(
             f"{base}/chat/completions",
             data=body,
@@ -42,8 +43,20 @@ class OpenAICompatAdapter(Adapter):
         )
         try:
             with urllib.request.urlopen(http, timeout=req.timeout_s) as resp:
-                raw = resp.read().decode()
                 routed = resp.headers.get("X-Routed-Via")
+                if req.on_event is None:
+                    raw = resp.read().decode()
+                else:
+                    lines = []
+                    for chunk in resp:
+                        line = chunk.decode("utf-8", errors="replace")
+                        lines.append(line)
+                        for ev in _sse_events(line):
+                            try:
+                                req.on_event(ev)
+                            except Exception:  # a broken listener must not break the run
+                                pass
+                    raw = "".join(lines)
         except urllib.error.HTTPError as exc:
             text = exc.read().decode(errors="replace")[:500]
             kind = "quota" if exc.code == 429 else "auth" if exc.code in (401, 403) else classify(text)
@@ -128,3 +141,19 @@ def _content(value) -> str:
     if isinstance(value, list):
         return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in value)
     return str(value)
+
+
+def _sse_events(line: str) -> list[dict]:
+    line = line.strip()
+    if not line.startswith("data:") or line == "data: [DONE]":
+        return []
+    try:
+        chunk = json.loads(line[5:].strip())
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for choice in chunk.get("choices") or [] if isinstance(chunk, dict) else []:
+        text = _content((choice.get("delta") or {}).get("content"))
+        if text:
+            out.append({"type": "text", "text": text})
+    return out

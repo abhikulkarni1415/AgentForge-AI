@@ -97,6 +97,8 @@ class ChatViewProvider {
           return this._addProvider();
         case "editModel":
           return this._editModel(msg.name, msg.model);
+        case "editSpeed":
+          return this._editSpeed(msg.name, msg.ptype, msg.chat || {});
         case "editEndpoint":
           return this._editEndpoint(msg.name, msg.base_url, msg.model);
         case "connect":
@@ -180,6 +182,54 @@ class ChatViewProvider {
       "Test now",
     );
     if (pick) this.controller.testProvider(name);
+  }
+
+  // Chat speed presets. Tasks are not affected: they keep the provider's normal model and turn limit.
+  async _editSpeed(name, ptype, chat) {
+    const claude = ptype === "claude";
+    const codex = ptype === "codex";
+    const presets = [
+      {
+        label: "Fast",
+        detail: claude ? "Haiku, 4 turns, no MCP start-up" : codex ? "low effort, 4 turns" : "4 turns",
+        args: ["--turns", "4", ...(claude ? ["--model", "haiku", "--fast-start", "on"] : []), ...(codex ? ["--effort", "low"] : [])],
+      },
+      {
+        label: "Balanced (default)",
+        detail: claude ? "Sonnet, 8 turns, no MCP start-up" : codex ? "low effort, 8 turns" : "8 turns",
+        args: ["--turns", "8", ...(claude ? ["--model", "sonnet", "--fast-start", "on"] : []), ...(codex ? ["--effort", "low"] : [])],
+      },
+      {
+        label: "Thorough",
+        detail: claude ? "your default model, 20 turns, loads your MCP servers" : codex ? "medium effort, 20 turns" : "20 turns",
+        args: ["--turns", "20", ...(claude ? ["--model", "default", "--fast-start", "off"] : []), ...(codex ? ["--effort", "medium"] : [])],
+      },
+      { label: "Custom…", detail: "choose the model and the turn limit yourself", args: null },
+    ];
+    const now = `now: ${chat.model || "CLI default model"}, ${chat.max_turns || "?"} turns${chat.effort ? ", " + chat.effort + " effort" : ""}${chat.fast_start ? ", fast start" : ""}`;
+    const pick = await vscode.window.showQuickPick(presets, { title: `Chat speed for ${name}`, placeHolder: now });
+    if (!pick) return;
+    let args = pick.args;
+    if (!args) {
+      const model = await vscode.window.showInputBox({
+        prompt: `Chat model for ${name} (for Claude: haiku is fastest, sonnet balanced, opus strongest; "default" = the CLI's own)`,
+        value: chat.model || "default",
+        ignoreFocusOut: true,
+      });
+      if (model === undefined) return;
+      const turns = await vscode.window.showInputBox({
+        prompt: "Most tool turns per chat answer (fewer is faster; 1 to 100)",
+        value: String(chat.max_turns || 8),
+        validateInput: (v) => (/^\d+$/.test(v) && +v >= 1 && +v <= 100 ? null : "A number from 1 to 100"),
+        ignoreFocusOut: true,
+      });
+      if (turns === undefined) return;
+      args = ["--model", model.trim() || "default", "--turns", turns];
+    }
+    const res = await this._host().run(["providers", "speed", name, ...args]).done;
+    if (res.code !== 0) return vscode.window.showErrorMessage(res.out.trim() || "Could not save the chat speed.");
+    await this.controller.refreshProviders();
+    vscode.window.showInformationMessage(`${name} chat speed: ${pick.label.replace(" (default)", "")}.`);
   }
 
   async _editEndpoint(name, baseUrl, model) {

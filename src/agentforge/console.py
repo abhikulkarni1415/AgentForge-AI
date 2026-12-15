@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import router
@@ -23,6 +25,64 @@ CLI_LOGIN = {"claude": ["claude"], "codex": ["codex", "login"], "agy": ["agy", "
 
 class ConsoleError(ValueError):
     pass
+
+
+# Chat favours speed: a short answer needs few tool turns, a fast model and no MCP start-up. Tasks keep the
+# provider's normal settings. Each value can be changed per provider with `providers speed`.
+CHAT_DEFAULTS = {
+    "*": {"chat_max_turns": 8},
+    "claude": {"chat_model": "sonnet", "chat_fast_start": True},
+    "codex": {"chat_effort": "low"},
+}
+EFFORTS = ("low", "medium", "high")
+
+
+def chat_settings(name: str, pc) -> dict:
+    """The chat speed settings in force for one provider: its own values first, then the defaults above."""
+    ptype = pc.extra.get("type", name)
+    merged = {**CHAT_DEFAULTS["*"], **CHAT_DEFAULTS.get(ptype, {})}
+    for key in ("chat_model", "chat_max_turns", "chat_effort", "chat_fast_start"):
+        if key in pc.extra:
+            merged[key] = pc.extra[key]
+    # A model pinned with `providers set --model` wins over the built-in chat default, not over chat_model.
+    if "chat_model" not in pc.extra and pc.extra.get("model"):
+        merged["chat_model"] = pc.extra["model"]
+    if merged.get("chat_model") in ("", "default"):
+        merged.pop("chat_model")
+    if merged.get("chat_effort") in ("", "default"):
+        merged.pop("chat_effort")
+    return {
+        "model": merged.get("chat_model"),
+        "max_turns": int(merged["chat_max_turns"]) if merged.get("chat_max_turns") else None,
+        "effort": merged.get("chat_effort"),
+        "fast_start": bool(merged.get("chat_fast_start", False)),
+    }
+
+
+def set_chat_speed(
+    root: Path,
+    name: str,
+    model: str | None = None,
+    max_turns: int | None = None,
+    effort: str | None = None,
+    fast_start: bool | None = None,
+) -> None:
+    """Change the chat speed settings of one provider. "default" removes a value so the built-in default applies."""
+    if model is not None:
+        model = model.strip()
+        if not re.match(r"^[A-Za-z0-9._:/@-]{1,80}$", model):
+            raise ConsoleError("model name may use letters, digits and . _ : / @ -")
+        _set_value(root, name, "chat_model", _toml_str(model))
+    if max_turns is not None:
+        if not 1 <= max_turns <= 100:
+            raise ConsoleError("chat turns must be between 1 and 100")
+        _set_value(root, name, "chat_max_turns", str(max_turns))
+    if effort is not None:
+        if effort not in (*EFFORTS, "default"):
+            raise ConsoleError("effort must be low, medium, high or default")
+        _set_value(root, name, "chat_effort", _toml_str(effort))
+    if fast_start is not None:
+        _set_value(root, name, "chat_fast_start", "true" if fast_start else "false")
 
 
 # ---------------------------------------------------------------- providers
@@ -59,6 +119,7 @@ def provider_rows(config, adapters) -> list[dict]:
                 "key_set": bool(os.environ.get(key_env)) if key_env else None,
                 "login_command": CLI_LOGIN.get(ptype),
                 "supported": ad is not None,
+                "chat": chat_settings(name, pc),
             }
         )
     return rows
@@ -172,6 +233,16 @@ def hint(provider: str, error: str | None) -> str | None:
             f"`agentforge providers set {provider} --model sonnet`), or update the CLI (`claude update`). The VS Code "
             "extension can offer models, such as auto, that an older CLI on your PATH does not know."
         )
+    if "max_turns" in error or "max turns" in error.lower():
+        return (
+            f"{error}\nThe chat turn limit was reached. Raise it with Providers → {provider} → Speed, or "
+            f"`agentforge providers speed {provider} --turns 15`."
+        )
+    if re.search(r"unknown option|unexpected argument|unrecognized", error, re.I):
+        return (
+            f"{error}\nYour {provider} CLI is older than these options. Update it (for Claude: `claude update`), or "
+            f"turn fast start off: `agentforge providers speed {provider} --fast-start off`."
+        )
     return error
 
 
@@ -214,9 +285,19 @@ def usage_summary(ledger) -> dict:
 
 # ---------------------------------------------------------------- chat
 def chat(
-    config, ledger, adapters, prompt: str, provider: str = "auto", session: str | None = None, resume: str | None = None
+    config,
+    ledger,
+    adapters,
+    prompt: str,
+    provider: str = "auto",
+    session: str | None = None,
+    resume: str | None = None,
+    on_event: Callable[[dict], None] | None = None,
 ) -> dict:
-    """One read-only turn with a provider, in the project folder. Usage is recorded under task chat-<session>."""
+    """One read-only turn with a provider, in the project folder. Usage is recorded under task chat-<session>.
+
+    With on_event the provider streams: text deltas and tool activity arrive while it works."""
+    started = time.monotonic()
     if not prompt.strip():
         raise ConsoleError("the message is empty")
     sid = re.sub(r"[^a-z0-9-]", "-", (session or "default").lower())[:40].strip("-") or "default"
@@ -236,17 +317,23 @@ def chat(
         why = "switched off" if pc and not pc.enabled else "paid" if pc and pc.paid else "not installed or no key"
         raise ConsoleError(f"provider '{provider}' cannot be used: {why}")
     pc = config.providers[provider]
+    speed = chat_settings(provider, pc)
     attempt = 1 + len(ledger.steps(record.id))
     step = ledger.start_step(record.id, "chat", attempt, provider)
     req = RunRequest(
         prompt=prompt,
         workdir=config.root,
         read_only=True,
-        max_turns=pc.max_turns,
+        max_turns=speed["max_turns"] or pc.max_turns,
         timeout_s=60 * pc.timeout_minutes,
         resume_session=resume,
-        model=pc.extra.get("model"),
+        model=speed["model"],
+        effort=speed["effort"],
+        fast_start=speed["fast_start"],
+        on_event=on_event,
     )
+    if on_event is not None:
+        on_event({"type": "start", "provider": provider, "model": speed["model"]})
     res = adapters[provider].run(req)
     ledger.record_usage(record.id, step, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
@@ -256,7 +343,8 @@ def chat(
         "text": res.text,
         "provider": provider,
         "session_id": res.session_id,
-        "model": res.model,
+        "model": res.model or speed["model"],
+        "elapsed_s": round(time.monotonic() - started, 1),
         "error": hint(provider, res.error),
         "error_kind": res.error_kind,
         "usage": {
@@ -274,7 +362,9 @@ __all__ = [
     "ConsoleError",
     "add_provider",
     "chat",
+    "chat_settings",
     "provider_rows",
+    "set_chat_speed",
     "set_enabled",
     "set_endpoint",
     "usage_summary",

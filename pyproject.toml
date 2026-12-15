@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentforge-kernel"
-version = "0.3.0.dev0"
+version = "0.4.0.dev0"
 description = "AgentForge Kernel: measured, isolated, gated runs of official coding-agent CLIs"
 readme = "README.md"
 requires-python = ">=3.11"

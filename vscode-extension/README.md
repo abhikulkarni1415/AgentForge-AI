@@ -29,7 +29,11 @@ icon in the left activity bar → Open AgentForge Chat.
   press `Ctrl+Alt+K`, or right-click → Add Selection to AgentForge Chat.
 - **Chats**: the list at the top keeps your earlier chats for this folder. ＋ starts a new chat, 🗑 deletes one.
 - While a provider works you see a status line such as `✻ Forging… (12s · claude · Esc to stop)`.
-- Each answer shows which provider and model answered and how many tokens it used, with a copy button.
+- Answers **stream in** word by word (Claude, Codex, FreeLLMAPI). Above the answer you see what the provider is
+  doing, for example `⎿ Read src/calc.py` or `⎿ shell rg login`. When it finishes, these steps fold into
+  "N steps", which you can open.
+- Each answer shows which provider and model answered, **how long it took** (for example `9.4s · first 2.1s`:
+  the whole answer, and when the first words appeared) and how many tokens it used, with a copy button.
 - Slash commands: `/help`, `/clear`, `/plan <request>`, `/task <request>`, `/status`, `/usage`, `/providers`.
 - **Tokens** button at the bottom opens the Usage tab.
 
@@ -49,10 +53,34 @@ icon in the left activity bar → Open AgentForge Chat.
     enter its IP, for example `http://192.168.1.50:3001/v1`. If you enter only `http://IP:3001`, AgentForge adds `/v1`
     (FreeLLMAPI shows its dashboard at `/` and serves the API at `/v1`). (Same as `python -m agentforge providers set
     freellmapi --base-url http://192.168.1.50:3001/v1`.)
+  - **Speed** sets how chat answers trade speed for depth. Tasks are not affected; they keep the normal settings.
+    - **Fast**: Claude uses Haiku, at most 4 tool turns.
+    - **Balanced** (the default): Claude uses Sonnet, Codex uses low reasoning effort, at most 8 tool turns.
+    - **Thorough**: the CLI's own default model, 20 turns, and Claude loads your MCP servers.
+    - **Custom…**: choose the model and the turn limit yourself.
+    The card shows what is in force, for example `chat: sonnet · 8 turns · fast start`. (Same as
+    `python -m agentforge providers speed claude --model haiku --turns 4`.)
   - **Test** sends one tiny message ("Reply with OK") and tells you whether the provider answers. This uses a
     little of that provider's quota.
 - **Add provider** adds any OpenAI-compatible service (for example OpenRouter, Groq, or another FreeLLMAPI). It asks for
   a short name, the base URL and the model, then for the key.
+
+**Why chat can still take a few seconds, and what makes it faster**
+
+Every message starts the provider's CLI fresh, and the CLI may read files before it answers. AgentForge already:
+- streams the answer, so you can start reading while it is written;
+- uses a faster model and at most 8 tool turns for chat (**Speed** → Balanced);
+- starts Claude without your MCP servers in chat ("fast start", `--strict-mcp-config`). It does not use Claude's
+  `--bare` mode, because bare mode ignores your Claude subscription login and needs an API key;
+- continues the same provider conversation, so the provider can reuse what it already read (cache tokens);
+- asks Codex for low reasoning effort in chat.
+
+What you can do:
+- Pick **Speed → Fast** for quick questions, **Thorough** for hard ones.
+- Name the file in your question, or attach it with **＠**, so the provider does not have to search for it.
+- Use **FreeLLMAPI** for plain questions that need no files: it answers without starting a CLI.
+- Keep the CLIs current (`claude update`, `npm i -g @openai/codex`): newer versions start faster.
+- Start a new chat (＋) when you change topic; a long conversation makes every answer read more.
 
 **Usage**
 - Tokens per provider: runs, input, output and cache-read tokens, with a bar for each provider and a total.
@@ -113,10 +141,10 @@ All command output appears in the **AgentForge** output panel (View → Output �
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.3.2.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.4.0.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.3.2.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.4.0.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
@@ -187,13 +215,18 @@ Details are in [docs/MCP.md](../docs/MCP.md).
 ## Troubleshooting
 
 - **Uninstall older versions first.** Extensions view → AgentForge Kernel → Uninstall, then install the new
-  `.vsix` and reload the window. The details page should say version 0.3.0.
+  `.vsix` and reload the window. The details page should say version 0.4.0.
 - **"command 'agentforge.chat.focus' not found":** the window still runs an older version, or the window was not
   reloaded. Reload the window. If it stays, update VS Code: the chat lives in the Secondary Side Bar, which needs a
   recent VS Code.
 - **"AgentForge ... is older than this extension needs":** the Python package is from an older branch. In your
   AgentForge folder run `git fetch origin`, `git checkout kernel-vscode-extension`, `git pull`, `pip install -e .`
 
+- **"error_max_turns" / the chat turn limit was reached:** the question needed more tool turns than the chat
+  limit. Click **Speed** on the provider card and pick **Thorough**, or ask a narrower question.
+- **"unknown option" after updating the extension:** your provider CLI is older than the streaming options. Run
+  `claude update` (or update Codex). As a stopgap, turn fast start off:
+  `python -m agentforge providers speed claude --fast-start off`.
 - **The status bar item does not appear:** open a folder (not just a file), then reload the window.
 - **"Could not start python":** set `agentforge.pythonPath` (Install, step 5).
 - **The task list says nothing / "Could not read task status":** open the AgentForge output panel; the error is

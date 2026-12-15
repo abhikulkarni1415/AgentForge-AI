@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +30,11 @@ class RunRequest:
     timeout_s: int = 1800
     resume_session: str | None = None
     model: str | None = None
+    # Chat speed options. Adapters ignore what their CLI does not support.
+    effort: str | None = None  # low | medium | high
+    fast_start: bool = False  # skip loading MCP servers etc. where the CLI allows it
+    # When set, the adapter streams: it calls on_event({"type": "text"|"tool", ...}) while the provider works.
+    on_event: Callable[[dict], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -72,10 +79,16 @@ class Adapter:
     def env(self) -> dict:
         return dict(os.environ)
 
+    def stream_events(self, line: str) -> list[dict]:
+        """Turn one stdout line of a streaming run into panel events. Adapters that stream override this."""
+        return []
+
     def run(self, req: RunRequest) -> RunResult:
         cmd = self.build_command(req)
         # On Windows the CLIs are .cmd shims that CreateProcess cannot find by bare name.
         cmd[0] = shutil.which(cmd[0]) or cmd[0]
+        if req.on_event is not None:
+            return self._run_streaming(cmd, req)
         try:
             proc = subprocess.run(
                 cmd,
@@ -95,3 +108,67 @@ class Adapter:
         if not result.ok and result.error_kind is None:
             result.error_kind = classify(f"{result.error}\n{proc.stderr}\n{proc.stdout[-2000:]}")
         return result
+
+    def _run_streaming(self, cmd: list[str], req: RunRequest) -> RunResult:
+        """Same as run(), but reads stdout line by line and reports progress through req.on_event."""
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=req.workdir,
+                env=self.env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                start_new_session=os.name != "nt",
+            )
+        except FileNotFoundError:
+            return RunResult(False, error=f"{cmd[0]} not found on PATH", error_kind="failed")
+        err_chunks: list[str] = []
+        reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
+        reader.start()
+        timed_out = threading.Event()
+
+        def _kill():
+            timed_out.set()
+            _kill_tree(proc)
+
+        timer = threading.Timer(req.timeout_s, _kill)
+        timer.start()
+        out: list[str] = []
+        try:
+            for line in proc.stdout:
+                out.append(line)
+                for ev in self.stream_events(line):
+                    try:
+                        req.on_event(ev)
+                    except Exception:  # a broken listener must not break the run
+                        pass
+            proc.wait()
+        except BaseException:  # stopped from the panel (SIGTERM/Ctrl+C): do not leave the CLI running
+            _kill_tree(proc)
+            raise
+        finally:
+            timer.cancel()
+        reader.join(timeout=5)
+        stdout, stderr = "".join(out), "".join(err_chunks)
+        if timed_out.is_set():
+            return RunResult(False, error=f"timed out after {req.timeout_s}s", error_kind="timeout", raw=stdout)
+        result = self.parse(stdout, stderr, proc.returncode)
+        if not result.ok and result.error_kind is None:
+            result.error_kind = classify(f"{result.error}\n{stderr}\n{stdout[-2000:]}")
+        return result
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a CLI and the processes it started (a .cmd shim starts node, a shell script starts children)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+        else:
+            os.killpg(proc.pid, 9)
+    except (OSError, ProcessLookupError):
+        proc.kill()

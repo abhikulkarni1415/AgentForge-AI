@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -377,15 +378,45 @@ def _emit(data, as_json: bool, text: str) -> None:
     print(json.dumps(data, indent=1) if as_json else text)
 
 
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
 def cmd_chat(args) -> int:
     from .console import ConsoleError, chat
 
     cfg, led = _console_open(args)
     prompt = " ".join(args.prompt) if args.prompt and args.prompt != ["-"] else sys.stdin.read()
+
+    def emit(ev: dict) -> None:  # one JSON object per line, flushed so the panel can show it at once
+        sys.stdout.write(json.dumps(ev) + "\n")
+        sys.stdout.flush()
+
+    previous = None
+    if args.stream and os.name != "nt":
+        # The panel's Stop sends SIGTERM; turn it into KeyboardInterrupt so the provider CLI is stopped too.
+        previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        res = chat(cfg, led, build_adapters(cfg), prompt, args.provider, args.session, args.resume)
+        res = chat(
+            cfg,
+            led,
+            build_adapters(cfg),
+            prompt,
+            args.provider,
+            args.session,
+            args.resume,
+            on_event=emit if args.stream else None,
+        )
     except ConsoleError as exc:
         res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+    if args.stream:
+        emit({"type": "done", **res})
+        return 0 if res["ok"] else 2
     u = res.get("usage") or {}
     _emit(
         res,
@@ -397,7 +428,15 @@ def cmd_chat(args) -> int:
 
 
 def cmd_providers(args) -> int:
-    from .console import ConsoleError, add_provider, hint, provider_rows, set_enabled, set_endpoint
+    from .console import (
+        ConsoleError,
+        add_provider,
+        hint,
+        provider_rows,
+        set_chat_speed,
+        set_enabled,
+        set_endpoint,
+    )
 
     root = _ws_root(args)
     action = args.action or "list"
@@ -415,6 +454,19 @@ def cmd_providers(args) -> int:
                 sys.exit("error: `providers set` needs --base-url and/or --model")
             set_endpoint(root, args.name, args.base_url, args.model if args.model_given else None)
             print(f"updated {args.name}")
+            return 0
+        if action == "speed":
+            if not (args.model_given or args.turns or args.effort or args.fast_start):
+                sys.exit("error: `providers speed` needs --model, --turns, --effort and/or --fast-start")
+            set_chat_speed(
+                root,
+                args.name,
+                model=args.model if args.model_given else None,
+                max_turns=args.turns,
+                effort=args.effort,
+                fast_start=None if args.fast_start is None else args.fast_start == "on",
+            )
+            print(f"updated chat speed for {args.name}")
             return 0
         if action in ("enable", "disable"):
             set_enabled(root, args.name, action == "enable")
@@ -585,14 +637,18 @@ def main(argv=None) -> int:
     c.add_argument("--session", help="chat session name; usage is grouped under it")
     c.add_argument("--resume", help="provider session id to continue")
     c.add_argument("--json", action="store_true")
+    c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
-    pv.add_argument("action", nargs="?", choices=["list", "add", "set", "enable", "disable", "test"])
+    pv.add_argument("action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test"])
     pv.add_argument("name", nargs="?")
     pv.add_argument("--base-url")
     pv.add_argument("--model", default=None)
     pv.add_argument("--key-env")
     pv.add_argument("--role", default="summaries")
+    pv.add_argument("--turns", type=int, help="speed: most tool turns per chat answer")
+    pv.add_argument("--effort", choices=["low", "medium", "high", "default"], help="speed: reasoning effort in chat")
+    pv.add_argument("--fast-start", choices=["on", "off"], help="speed: skip loading MCP servers in chat")
     pv.add_argument("--json", action="store_true")
     pv.set_defaults(fn=cmd_providers)
     us = sub.add_parser("usage", help="token use per provider")

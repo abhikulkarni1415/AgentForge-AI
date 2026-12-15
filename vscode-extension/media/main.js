@@ -44,13 +44,19 @@
     div.className = "msg " + m.role;
     div.dataset.ts = m.ts;
     if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "…")}</pre>`;
-    else div.innerHTML = md(m.text);
-    if (m.role === "assistant" || (m.role === "error" && m.provider)) {
+    else div.innerHTML = activityHtml(m) + `<div class="body">${md(m.text)}${m.live ? '<span class="cursor">▍</span>' : ""}</div>`;
+    if (m.live) div.classList.add("live");
+    if ((m.role === "assistant" && !m.live) || (m.role === "error" && m.provider)) {
       const u = m.usage || {};
       const meta = document.createElement("div");
       meta.className = "meta";
+      const time =
+        m.elapsed_s !== undefined && m.elapsed_s !== null
+          ? `<span title="time for the whole answer${m.first_s !== undefined ? "; first words after " + m.first_s + "s" : ""}">${m.elapsed_s}s${m.first_s !== undefined ? " · first " + m.first_s + "s" : ""}</span>`
+          : "";
       meta.innerHTML =
         `<span>${esc(m.provider || "")}${m.model ? " · " + esc(m.model) : ""}</span>` +
+        time +
         (m.usage ? `<span>in ${tokens(u.input_tokens)} · out ${tokens(u.output_tokens)}</span>` : "");
       const copy = document.createElement("button");
       copy.className = "icon-btn";
@@ -73,6 +79,24 @@
       div.appendChild(row);
     }
     return div;
+  }
+
+  // Tool activity ("Read src/app.py", "shell rg add"): the last lines while the answer streams, folded afterwards.
+  function activityHtml(m) {
+    const a = m.activity || [];
+    if (!a.length) return "";
+    if (m.live) return `<div class="activity">${a.slice(-4).map((x) => `<div>⎿ ${esc(x)}</div>`).join("")}</div>`;
+    return `<details class="activity"><summary>${a.length} step${a.length === 1 ? "" : "s"}</summary>${a.map((x) => `<div>⎿ ${esc(x)}</div>`).join("")}</details>`;
+  }
+
+  function replaceMessage(m) {
+    const i = state.messages.findIndex((x) => x.ts === m.ts);
+    if (i >= 0) state.messages[i] = m;
+    const old = document.querySelector(`.msg[data-ts="${m.ts}"]`);
+    const box = $("#messages");
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    if (old) old.replaceWith(renderMessage(m));
+    if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
   function renderMessages() {
@@ -196,6 +220,7 @@
       `<div class="head"><span class="dot ${dot}"></span><span class="name">${esc(p.name)}</span>` +
       `<label class="switch"><input type="checkbox" ${p.enabled ? "checked" : ""}> on</label></div>` +
       `<div class="sub">${sub}</div><div class="sub">role: ${esc(p.role)}${p.paid ? " · paid" : ""}</div>` +
+      (p.chat ? `<div class="sub">chat: ${esc(p.chat.model || "default model")} · ${esc(p.chat.max_turns || "?")} turns${p.chat.effort ? " · " + esc(p.chat.effort) + " effort" : ""}${p.chat.fast_start ? " · fast start" : ""}</div>` : "") +
       `<div class="btns"></div>`;
     div.querySelector("input").addEventListener("change", (e) =>
       vscode.postMessage({ type: "toggleProvider", name: p.name, enabled: e.target.checked }),
@@ -213,6 +238,7 @@
     if (p.kind === "http") add("Edit URL / model", { type: "editEndpoint", name: p.name, base_url: p.base_url, model: p.model });
     else if (p.login_command) add(p.installed ? "Sign in" : "How to install", { type: "connect", name: p.name, type2: p.type, installed: p.installed }, p.installed ? "secondary" : "primary");
     if (p.kind === "cli") add("Model" + (p.model ? `: ${p.model}` : ""), { type: "editModel", name: p.name, model: p.model });
+    if (p.supported) add("Speed", { type: "editSpeed", name: p.name, ptype: p.type, chat: p.chat });
     const t = add("Test", { type: "testProvider", name: p.name });
     t.dataset.provider = p.name;
     return div;
@@ -286,6 +312,8 @@
         el.textContent = m.text;
         el.scrollTop = el.scrollHeight;
       }
+    } else if (m.type === "live" || m.type === "replace") {
+      replaceMessage(m.message);
     } else if (m.type === "busy") {
       state.busy = m.on;
       setBusy(m.on, m.label, m.since);

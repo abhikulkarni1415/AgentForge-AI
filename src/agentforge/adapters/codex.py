@@ -20,8 +20,31 @@ class CodexAdapter(Adapter):
         cmd += ["--json", "--skip-git-repo-check", "--sandbox", "read-only" if req.read_only else "workspace-write"]
         if req.model:
             cmd += ["--model", req.model]
+        if req.effort:
+            cmd += ["-c", f"model_reasoning_effort={req.effort}"]
         cmd.append(req.prompt)
         return cmd
+
+    def stream_events(self, line: str) -> list[dict]:
+        line = line.strip()
+        if not line.startswith("{"):
+            return []
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            return []
+        item = ev.get("item") or {}
+        kind = item.get("type")
+        if ev.get("type") == "item.started":
+            if kind == "command_execution":
+                return [{"type": "tool", "name": "shell", "detail": str(item.get("command") or "")[:120]}]
+            if kind in ("web_search", "mcp_tool_call"):
+                return [{"type": "tool", "name": kind, "detail": str(item.get("query") or item.get("tool") or "")}]
+            if kind == "reasoning":
+                return [{"type": "status", "text": "thinking"}]
+        if ev.get("type") == "item.completed" and kind in ("agent_message", "assistant_message") and item.get("text"):
+            return [{"type": "turn"}, {"type": "text", "text": item["text"]}]
+        return []
 
     def parse(self, stdout: str, stderr: str, returncode: int) -> RunResult:
         usage, texts, session, error = Usage(), [], None, None

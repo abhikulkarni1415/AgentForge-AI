@@ -64,3 +64,10 @@ th:first-child, td:first-child { text-align: left; }
 #toast { position: fixed; bottom: 70px; left: 10px; right: 10px; background: var(--vscode-notifications-background); border: 1px solid var(--vscode-notifications-border, var(--vscode-panel-border)); padding: 6px 10px; border-radius: 6px; display: none; }
 #toast.on { display: block; }
 label.switch { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+
+/* streaming answers */
+.msg .activity { font-size: 0.85em; opacity: 0.75; margin-bottom: 4px; font-family: var(--vscode-editor-font-family); }
+.msg .activity div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg details.activity summary { cursor: pointer; }
+.msg .cursor { animation: blink 1s steps(2) infinite; opacity: 0.7; }
+@keyframes blink { 50% { opacity: 0; } }
