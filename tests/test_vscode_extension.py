@@ -35,6 +35,8 @@ def test_vsix_package_is_well_formed(tmp_path):
 def test_extension_unit_tests_with_mock_vscode():
     tests = sorted(str(p) for p in (EXT / "test").glob("*.test.js"))
     env = {**os.environ, "AGENTFORGE_PYTHON": sys.executable, "PYTHONPATH": SRC}
-    proc = subprocess.run(["node", "--test", *tests], cwd=EXT, capture_output=True, text=True, env=env, timeout=120)
+    proc = subprocess.run(
+        ["node", "--test", "--test-reporter=tap", *tests], cwd=EXT, capture_output=True, text=True, env=env, timeout=120
+    )
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
     assert "# fail 0" in proc.stdout and "# skipped 0" in proc.stdout

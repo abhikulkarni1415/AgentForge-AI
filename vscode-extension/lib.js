@@ -207,6 +207,9 @@ function answerTimes(waitedS, data) {
 function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = process.platform } = {}) {
   let proc;
   let out = "";
+  // A stop asked for by the user always reports 130: on Windows `taskkill /F` ends the tree with exit code 1,
+  // so the close code alone cannot tell a Stop from a failure.
+  let killed = false;
   const done = new Promise((resolve) => {
     try {
       proc = spawn(command, argv, { cwd, env });
@@ -221,13 +224,14 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = pr
     proc.stdout.on("data", feed);
     proc.stderr.on("data", feed);
     proc.on("error", (err) => resolve({ code: 1, out: `Could not start ${command}: ${err.message}` }));
-    proc.on("close", (code) => resolve({ code: code === null ? 130 : code, out }));
+    proc.on("close", (code) => resolve({ code: killed || code === null ? 130 : code, out }));
     if (input !== undefined) proc.stdin.end(input);
     else proc.stdin.end();
   });
   // Stop the whole process tree: on Windows the provider CLI is a child of Python and would keep running.
   const kill = () => {
     if (!proc) return;
+    killed = true;
     if (platform === "win32" && proc.pid) {
       try {
         spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);

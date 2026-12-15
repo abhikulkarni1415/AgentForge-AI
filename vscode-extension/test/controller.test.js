@@ -117,17 +117,24 @@ test("answer times use one clock, so first words never come after the total", ()
   assert.deepStrictEqual(lib.answerTimes(3, {}), { elapsed_s: 3 }); // an older CLI without timings
 });
 
-test("stop ends the whole process tree on Windows", async () => {
+test("stop ends the whole process tree on Windows and reports 130", async () => {
   const spawned = [];
+  const procs = [];
   const fakeSpawn = (cmd, args) => {
     spawned.push([cmd, ...args]);
     const ee = new (require("events"))();
     const stream = () => Object.assign(new (require("events"))(), { end() {} });
+    procs.push(ee);
     return Object.assign(ee, { pid: 42, stdout: stream(), stderr: stream(), stdin: stream(), kill() {} });
   };
   const run = lib.spawnCli(fakeSpawn, "python", ["-m", "agentforge"], { platform: "win32" });
   run.kill();
   assert.deepStrictEqual(spawned[1], ["taskkill", "/pid", "42", "/T", "/F"]);
+  procs[0].emit("close", 1); // what `taskkill /F` leaves behind
+  assert.strictEqual((await run.done).code, 130);
+  const failed = lib.spawnCli(fakeSpawn, "python", ["-m", "agentforge"], { platform: "win32" });
+  procs.at(-1).emit("close", 1); // a real failure, not a stop, keeps its code
+  assert.strictEqual((await failed.done).code, 1);
 });
 
 test("slash commands", async () => {
