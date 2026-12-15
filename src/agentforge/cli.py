@@ -246,7 +246,7 @@ def _ws_open(args):
 
 
 def _repo_name(path: Path) -> str:
-    name = re.sub(r"[^a-z0-9-]+", "-", path.name.lower()).strip("-")[:21]
+    name = re.sub(r"[^a-z0-9-]+", "-", path.name.lower()).strip("-")[:40].strip("-")
     return name or "repo"
 
 
@@ -261,11 +261,16 @@ def _add_repos(root: Path, paths: list[str], names: list[str] | None) -> list[tu
         except (GitError, OSError):
             sys.exit(f"error: {path} is not a git repository")
         name = names[i] if names and i < len(names) else _repo_name(top)
-        if not re.match(r"^[a-z0-9][a-z0-9-]{0,20}$", name):
-            sys.exit(f"error: repo name '{name}' must be 1-21 chars of lowercase letters, digits and hyphens")
+        if not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", name):
+            sys.exit(f"error: repo name '{name}' must be 1-40 chars of lowercase letters, digits and hyphens")
+        if any(Path(p).resolve() == top for p in existing.values()) or top in dict(added).values():
+            print(f"skipped {top}: already in this workspace")
+            continue
         if name in existing or name in dict(added):
-            sys.exit(f"error: a repository named '{name}' is already in this workspace")
+            sys.exit(f"error: a different repository named '{name}' is already in this workspace; use --name")
         added.append((name, top))
+    if not added:
+        return added
     with cfg_path.open("a") as fh:
         for name, top in added:
             fh.write(f"\n[repos.{name}]\npath = '{top.as_posix()}'\n")

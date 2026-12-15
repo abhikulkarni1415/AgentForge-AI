@@ -66,4 +66,4 @@ def test_python_dash_m_entry_point(repo):
         text=True,
         env={**__import__("os").environ, "PYTHONPATH": str(src)},
     )
-    assert out.returncode == 0 and out.stdout.strip().startswith("0.1")
+    assert out.returncode == 0 and out.stdout.strip() == __import__("agentforge").__version__

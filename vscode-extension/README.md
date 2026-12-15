@@ -8,9 +8,11 @@ before.
 
 ## What you get
 
-### 1. The AgentForge panel (left activity bar, anvil icon, `Ctrl+Alt+A`)
+### 1. The AgentForge panel (right side bar, next to Claude Code and Codex, `Ctrl+Alt+A`)
 
-A chat panel in the same place as the Claude Code and Codex panels, with three tabs.
+A chat panel in the right-hand Secondary Side Bar, as a tab next to Chat, Claude Code and Codex, with the
+AgentForge anvil logo. It has three tabs. If the right side bar is closed, press `Ctrl+Alt+A` or click the anvil
+icon in the left activity bar → Open AgentForge Chat.
 
 **Chat**
 - Type a message and press Enter (Shift+Enter for a new line). Esc stops a running request.
@@ -54,7 +56,7 @@ A chat panel in the same place as the Claude Code and Codex panels, with three t
 
 - **Status bar** (bottom left): `AgentForge: off`, `AgentForge: on` (one repository) or `AgentForge: workspace`
   (several repositories). Click it for the actions that fit.
-- **Tasks** view (in the AgentForge side bar): every task with status, tokens and branch. A multi-repo task shows
+- **Tasks** view (anvil icon in the left activity bar): every task with status, tokens and branch. A multi-repo task shows
   one child row per repository. Right-click to resume or to open a task's worktree.
 
 ### 3. Commands (`Ctrl+Shift+P`, type "AgentForge")
@@ -103,14 +105,14 @@ All command output appears in the **AgentForge** output panel (View → Output �
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.2.0.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.3.0.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.2.0.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.3.0.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
-   status bar and an anvil icon in the left activity bar.
+   status bar, an anvil icon in the left activity bar, and an AgentForge tab in the right side bar.
 
 5. **If VS Code cannot find Python.** If the output panel says "Could not start python", open Settings
    (`Ctrl+,`), search for **AgentForge: Python Path**, and enter the full path of the Python where you ran
@@ -175,6 +177,14 @@ Details are in [docs/MCP.md](../docs/MCP.md).
 | `agentforge.refreshSeconds` | 10 | How often the task list refreshes while a task runs; 0 turns it off |
 
 ## Troubleshooting
+
+- **Uninstall older versions first.** Extensions view → AgentForge Kernel → Uninstall, then install the new
+  `.vsix` and reload the window. The details page should say version 0.3.0.
+- **"command 'agentforge.chat.focus' not found":** the window still runs an older version, or the window was not
+  reloaded. Reload the window. If it stays, update VS Code: the chat lives in the Secondary Side Bar, which needs a
+  recent VS Code.
+- **"AgentForge ... is older than this extension needs":** the Python package is from an older branch. In your
+  AgentForge folder run `git fetch origin`, `git checkout kernel-vscode-extension`, `git pull`, `pip install -e .`
 
 - **The status bar item does not appear:** open a folder (not just a file), then reload the window.
 - **"Could not start python":** set `agentforge.pythonPath` (Install, step 5).

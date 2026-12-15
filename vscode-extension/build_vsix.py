@@ -23,6 +23,7 @@ FILES = [
     "media/main.js",
     "media/main.css",
     "media/icon.svg",
+    "media/icon.png",
 ]
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
@@ -32,6 +33,7 @@ CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
 <Default Extension=".md" ContentType="text/markdown"/>\
 <Default Extension=".css" ContentType="text/css"/>\
 <Default Extension=".svg" ContentType="image/svg+xml"/>\
+<Default Extension=".png" ContentType="image/png"/>\
 <Default Extension=".vsixmanifest" ContentType="text/xml"/></Types>
 """
 
@@ -63,6 +65,7 @@ Publisher="{escape(pkg["publisher"])}" />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/media/icon.png" Addressable="true" />
   </Assets>
 </PackageManifest>
 """

@@ -302,7 +302,19 @@ function activate(context) {
     refreshTasks: () => tree.refresh(),
     output,
   });
-  const focusChat = () => vscode.commands.executeCommand("agentforge.chat.focus");
+  const focusChat = async () => {
+    try {
+      await vscode.commands.executeCommand("agentforge.chat.focus");
+    } catch {
+      // The chat lives in the Secondary Side Bar (right). Older VS Code versions cannot host extension views there.
+      const pick = await vscode.window.showWarningMessage(
+        "AgentForge chat could not open. Reload the window after installing; if it still fails, update VS Code " +
+          "(the chat uses the right-hand Secondary Side Bar).",
+        "Reload Window",
+      );
+      if (pick) vscode.commands.executeCommand("workbench.action.reloadWindow");
+    }
+  };
   reg("agentforge.openChat", focusChat);
   reg("agentforge.addSelection", async () => {
     await focusChat();
@@ -346,6 +358,25 @@ function activate(context) {
   }
   updateStatusBar();
   tree.refresh();
+  checkCli();
+}
+
+// The extension needs a matching AgentForge command line. Say so plainly instead of failing later.
+async function checkCli() {
+  const res = await cli(["--version"]);
+  const fix = "In your AgentForge folder run: git pull, then pip install -e .";
+  if (res.code !== 0) {
+    const pick = await vscode.window.showWarningMessage(
+      `AgentForge was not found for "${python()}". Install it (pip install -e . in the AgentForge folder) or set ` +
+        "AgentForge: Python Path.",
+      "Open Settings",
+    );
+    if (pick) vscode.commands.executeCommand("workbench.action.openSettings", "agentforge.pythonPath");
+  } else if (!lib.versionAtLeast(res.out)) {
+    vscode.window.showWarningMessage(
+      `AgentForge ${res.out.trim()} is older than this extension needs (${lib.MIN_CLI}). ${fix}`,
+    );
+  }
 }
 
 function deactivate() {

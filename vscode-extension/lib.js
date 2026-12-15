@@ -223,3 +223,18 @@ Object.assign(module.exports, {
   statusWord,
   taskToml,
 });
+
+const MIN_CLI = "0.3.0";
+
+// True when a version like "0.3.0.dev0" is at least `min` (compares the numeric parts only).
+function versionAtLeast(version, min = MIN_CLI) {
+  const parse = (v) => String(v || "").trim().split(".").slice(0, 3).map((x) => parseInt(x, 10) || 0);
+  const a = parse(version);
+  const b = parse(min);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+Object.assign(module.exports, { MIN_CLI, versionAtLeast });

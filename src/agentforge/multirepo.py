@@ -24,7 +24,7 @@ from .runner import DONE_STATES, Outcome, Runner, parse_verdict
 from .spec import RISKS, SpecError, TaskSpec
 from .workspace import Workspace
 
-_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,20}$")
+_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
 @dataclass
@@ -37,7 +37,7 @@ class RepoPart:
 
     def __post_init__(self) -> None:
         if not _NAME.match(self.name or ""):
-            raise SpecError(f"repo name '{self.name}' must be 1-21 chars of lowercase letters, digits and hyphens")
+            raise SpecError(f"repo name '{self.name}' must be 1-40 chars of lowercase letters, digits and hyphens")
         if not (self.objective or "").strip():
             raise SpecError(f"repo '{self.name}' needs an objective")
         if not self.acceptance:

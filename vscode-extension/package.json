@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -92,12 +92,15 @@
       }
     ],
     "views": {
-      "agentforge": [
+      "agentforge-chat": [
         {
           "type": "webview",
           "id": "agentforge.chat",
-          "name": "Chat"
-        },
+          "name": "AgentForge",
+          "icon": "media/icon.svg"
+        }
+      ],
+      "agentforge": [
         {
           "id": "agentforgeTasks",
           "name": "Tasks"
@@ -107,11 +110,16 @@
     "viewsWelcome": [
       {
         "view": "agentforgeTasks",
-        "contents": "AgentForge is off for this folder.\n[Switch on](command:agentforge.toggle)\n[Make multi-repo workspace](command:agentforge.initWorkspace)"
+        "contents": "[Open AgentForge Chat](command:agentforge.openChat)\nAgentForge is off for this folder until you switch it on.\n[Switch on](command:agentforge.toggle)\n[Make multi-repo workspace](command:agentforge.initWorkspace)"
       }
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "agentforge.openChat",
+          "when": "view == agentforgeTasks",
+          "group": "navigation"
+        },
         {
           "command": "agentforge.refresh",
           "when": "view == agentforgeTasks",
@@ -170,6 +178,13 @@
           "title": "AgentForge",
           "icon": "media/icon.svg"
         }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "agentforge-chat",
+          "title": "AgentForge",
+          "icon": "media/icon.svg"
+        }
       ]
     },
     "keybindings": [
@@ -185,5 +200,6 @@
         "when": "editorTextFocus"
       }
     ]
-  }
+  },
+  "icon": "media/icon.png"
 }
