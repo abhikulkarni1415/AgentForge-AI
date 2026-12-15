@@ -165,8 +165,15 @@ def test_cli_workspace_init_and_list(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "backend-api" in out and "web" in out and "MISSING" not in out
     assert sh(root / "Backend-API", "git", "status", "--porcelain") == ""
+    cfg_text = (root / ".agentforge" / "config.toml").read_text()
+    assert main(["-C", str(root), "workspace", "init", "Backend-API"]) == 0  # running init again is harmless
+    assert (root / ".agentforge" / "config.toml").read_text() == cfg_text
+    _git_repo(tmp_path / "other" / "web", {"c.txt": "c\n"})
     with pytest.raises(SystemExit):
-        main(["-C", str(root), "workspace", "add", str(tmp_path / "elsewhere" / "web")])  # duplicate name
+        main(["-C", str(root), "workspace", "add", str(tmp_path / "other" / "web")])  # same name, other repo
+    _git_repo(root / "central-operations-web", {"d.txt": "d\n"})
+    assert main(["-C", str(root), "workspace", "add", "central-operations-web"]) == 0
+    assert "[repos.central-operations-web]" in (root / ".agentforge" / "config.toml").read_text()
     (tmp_path / "plain").mkdir()
     with pytest.raises(SystemExit):
         main(["-C", str(root), "workspace", "add", str(tmp_path / "plain")])

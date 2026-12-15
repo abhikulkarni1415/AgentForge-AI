@@ -11,24 +11,62 @@ from .base import Adapter, RunRequest, RunResult
 class ClaudeAdapter(Adapter):
     name = "claude"
     binary = "claude"
-    capabilities = {"edit": True, "resume": True, "usage": True, "cost": True}
+    # On a resumed run Claude Code reports the whole conversation's cost, earlier runs included (documented).
+    capabilities = {"edit": True, "resume": True, "usage": True, "cost": True, "cumulative_cost_on_resume": True}
 
     def build_command(self, req: RunRequest) -> list[str]:
-        cmd = [self.binary, "-p", req.prompt, "--output-format", "json"]
+        cmd = [self.binary, "-p", req.prompt]
+        if req.on_event is not None:
+            # Documented streaming mode: newline-delimited events, with token deltas.
+            cmd += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        else:
+            cmd += ["--output-format", "json"]
         cmd += ["--permission-mode", "plan" if req.read_only else "acceptEdits"]
         if req.max_turns:
             cmd += ["--max-turns", str(req.max_turns)]
         if req.model:
             cmd += ["--model", req.model]
+        if req.effort:
+            cmd += ["--effort", req.effort]
+        if req.fast_start:
+            # Load no MCP servers for this run (there is no --mcp-config). Not --bare: bare mode ignores the
+            # subscription login and needs an API key.
+            cmd.append("--strict-mcp-config")
         if req.resume_session:
             cmd += ["--resume", req.resume_session]
         return cmd
 
+    def stream_events(self, line: str) -> list[dict]:
+        ev = _json_line(line)
+        if not ev or ev.get("parent_tool_use_id"):
+            return []  # subagent traffic stays out of the chat
+        if ev.get("type") == "stream_event":
+            inner = ev.get("event") or {}
+            if inner.get("type") == "message_start":
+                return [{"type": "turn"}]
+            delta = inner.get("delta") or {}
+            if delta.get("type") == "text_delta" and delta.get("text"):
+                return [{"type": "text", "text": delta["text"]}]
+            return []
+        if ev.get("type") == "assistant":
+            out = []
+            for block in (ev.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    out.append({"type": "tool", "name": block.get("name") or "tool", "detail": _detail(block)})
+            return out
+        if ev.get("type") == "system" and ev.get("subtype") == "api_retry":
+            return [{"type": "status", "text": f"retrying ({ev.get('error') or 'API error'})"}]
+        return []
+
     def parse(self, stdout: str, stderr: str, returncode: int) -> RunResult:
-        try:
-            data = json.loads(stdout.strip().splitlines()[-1]) if stdout.strip() else None
-        except (json.JSONDecodeError, IndexError):
-            data = None
+        # json mode prints one object; stream-json prints many lines and the "result" event carries the answer.
+        data = None
+        for line in reversed(stdout.strip().splitlines()):
+            obj = _json_line(line)
+            if obj is not None and (obj.get("type") == "result" or data is None):
+                data = obj
+                if obj.get("type") == "result":
+                    break
         if not isinstance(data, dict):
             return RunResult(False, error=(stderr or stdout or "no JSON output").strip()[:500], raw=stdout)
         u = data.get("usage") or {}
@@ -45,6 +83,28 @@ class ClaudeAdapter(Adapter):
             text=str(data.get("result") or ""),
             usage=usage,
             session_id=data.get("session_id"),
+            usage_raw={**u, "total_cost_usd": data.get("total_cost_usd")} if u or data.get("total_cost_usd") else None,
             error=None if ok else str(data.get("result") or data.get("subtype") or stderr)[:500],
             raw=stdout,
         )
+
+
+def _json_line(line: str) -> dict | None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _detail(block: dict) -> str:
+    """A short, safe description of a tool call: the path or pattern it touches, never file contents."""
+    inp = block.get("input") or {}
+    for key in ("file_path", "path", "pattern", "command", "url", "query", "description"):
+        val = inp.get(key)
+        if isinstance(val, str) and val:
+            return val if len(val) <= 120 else val[:117] + "..."
+    return ""

@@ -1,0 +1,205 @@
+{
+  "name": "agentforge-kernel",
+  "displayName": "AgentForge Kernel",
+  "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
+  "version": "0.4.0",
+  "publisher": "agentforge",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentforge.openChat",
+        "title": "Open Chat",
+        "category": "AgentForge",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "agentforge.addSelection",
+        "title": "Add Selection to AgentForge Chat",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.addProvider",
+        "title": "Add Provider",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.showUsage",
+        "title": "Show Token Usage",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.toggle",
+        "title": "Switch On/Off for This Project",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.initWorkspace",
+        "title": "Make This Folder a Multi-Repo Workspace",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.ask",
+        "title": "Plan a Change Across Repositories",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.runTask",
+        "title": "Run Task File",
+        "category": "AgentForge",
+        "icon": "$(play)"
+      },
+      {
+        "command": "agentforge.resume",
+        "title": "Resume Task",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.refresh",
+        "title": "Refresh Tasks",
+        "category": "AgentForge",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentforge.showTask",
+        "title": "Show Task Details",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.openWorktree",
+        "title": "Open Worktree in New Window",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.doctor",
+        "title": "Check Providers (Doctor)",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.setupMcp",
+        "title": "Connect to Claude Code / Codex (MCP)",
+        "category": "AgentForge"
+      }
+    ],
+    "views": {
+      "agentforge-chat": [
+        {
+          "type": "webview",
+          "id": "agentforge.chat",
+          "name": "AgentForge",
+          "icon": "media/icon.svg"
+        }
+      ],
+      "agentforge": [
+        {
+          "id": "agentforgeTasks",
+          "name": "Tasks"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "agentforgeTasks",
+        "contents": "[Open AgentForge Chat](command:agentforge.openChat)\nAgentForge is off for this folder until you switch it on.\n[Switch on](command:agentforge.toggle)\n[Make multi-repo workspace](command:agentforge.initWorkspace)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "agentforge.openChat",
+          "when": "view == agentforgeTasks",
+          "group": "navigation"
+        },
+        {
+          "command": "agentforge.refresh",
+          "when": "view == agentforgeTasks",
+          "group": "navigation"
+        },
+        {
+          "command": "agentforge.runTask",
+          "when": "view == agentforgeTasks",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "agentforge.resume",
+          "when": "view == agentforgeTasks && viewItem == resumable"
+        },
+        {
+          "command": "agentforge.openWorktree",
+          "when": "view == agentforgeTasks && viewItem =~ /worktree|resumable/"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "agentforge.runTask",
+          "when": "resourceExtname == .toml"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "agentforge.addSelection",
+          "when": "editorHasSelection",
+          "group": "agentforge"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AgentForge",
+      "properties": {
+        "agentforge.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Python that has AgentForge installed. Empty means `python` on Windows and `python3` elsewhere."
+        },
+        "agentforge.refreshSeconds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "description": "Refresh the task list this often while a task is running. 0 turns it off."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentforge",
+          "title": "AgentForge",
+          "icon": "media/icon.svg"
+        }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "agentforge-chat",
+          "title": "AgentForge",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "agentforge.openChat",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a"
+      },
+      {
+        "command": "agentforge.addSelection",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      }
+    ]
+  },
+  "icon": "media/icon.png"
+}

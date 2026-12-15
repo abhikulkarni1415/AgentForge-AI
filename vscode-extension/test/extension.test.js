@@ -1,0 +1,168 @@
+"use strict";
+// Run with: node --test test/   (no dependencies; `vscode` is replaced by a small mock)
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const Module = require("module");
+const lib = require("../lib");
+
+// ---------------------------------------------------------------- pure helpers
+test("python command defaults per platform and honours the setting", () => {
+  assert.strictEqual(lib.pythonCommand("", "win32"), "python");
+  assert.strictEqual(lib.pythonCommand(undefined, "linux"), "python3");
+  assert.strictEqual(lib.pythonCommand(" C:\\Py\\python.exe ", "win32"), "C:\\Py\\python.exe");
+});
+
+test("project state: off, single repo, workspace", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  assert.strictEqual(lib.projectState(dir), "off");
+  fs.mkdirSync(path.join(dir, ".agentforge"));
+  fs.writeFileSync(path.join(dir, ".agentforge", "config.toml"), "[routing]\ncoding = []\n");
+  assert.strictEqual(lib.projectState(dir), "on");
+  fs.appendFileSync(path.join(dir, ".agentforge", "config.toml"), "\n[repos.api]\npath = 'x'\n");
+  assert.strictEqual(lib.projectState(dir), "workspace");
+});
+
+test("multi-repo task detection and child repo discovery", () => {
+  assert.ok(lib.isMultiRepoTask('[task]\nid="x"\n\n[[task.repos]]\nname="api"\n'));
+  assert.ok(!lib.isMultiRepoTask('[task]\nid="x"\n'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  for (const n of ["api", "web", "notes"]) fs.mkdirSync(path.join(dir, n));
+  fs.mkdirSync(path.join(dir, "api", ".git"));
+  fs.mkdirSync(path.join(dir, "web", ".git"));
+  assert.deepStrictEqual(lib.childGitRepos(dir).map((p) => path.basename(p)).sort(), ["api", "web"]);
+});
+
+test("tree groups repository parts under their workspace task", () => {
+  const roots = lib.buildTree([
+    { id: "otp", status: "running", updated: 2 },
+    { id: "otp--api", status: "awaiting_approval", updated: 2, worktree: "/w/a" },
+    { id: "otp--web", status: "running", updated: 2, worktree: "/w/b" },
+    { id: "old", status: "failed", updated: 1 },
+  ]);
+  assert.deepStrictEqual(roots.map((r) => r.id), ["otp", "old"]);
+  assert.deepStrictEqual(roots[0].children.map((c) => c.id), ["otp--api", "otp--web"]);
+  assert.strictEqual(lib.contextValue(roots[0]), "resumable");
+  assert.strictEqual(lib.contextValue(roots[0].children[0]), "worktree");
+  assert.strictEqual(lib.describe({ status: "paused", input_tokens: 1200, output_tokens: null }), "paused · in 1,200 / out unknown");
+  assert.ok(lib.anyRunning(roots));
+});
+
+// ---------------------------------------------------------------- activation with a mock VS Code
+function mockVscode(rootDir, settings) {
+  const registered = new Map();
+  const status = { text: "", shown: false, show() { this.shown = true; }, hide() { this.shown = false; }, dispose() {} };
+  const lines = [];
+  let provider;
+  class EventEmitter { constructor() { this.event = () => {}; } fire() {} }
+  const mock = {
+    registered, status, lines, get provider() { return provider; },
+    api: {
+      EventEmitter,
+      TreeItem: class { constructor(label, state) { this.label = label; this.state = state; } },
+      TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+      ThemeIcon: class { constructor(id) { this.id = id; } },
+      StatusBarAlignment: { Left: 1 },
+      ProgressLocation: { Notification: 15 },
+      RelativePattern: class { constructor(b, p) { this.base = b; this.pattern = p; } },
+      Uri: { file: (p) => ({ fsPath: p }), joinPath: (u, ...p) => ({ fsPath: path.join(u.fsPath, ...p) }), parse: (s) => s },
+      env: { openExternal() {} },
+      workspace: {
+        workspaceFolders: [{ uri: { fsPath: rootDir } }],
+        getConfiguration: () => ({ get: (k) => settings[k] }),
+        onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+        createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, dispose() {} }),
+      },
+      window: {
+        createOutputChannel: () => ({ show() {}, append: (s) => lines.push(s), appendLine: (s) => lines.push(s + "\n"), dispose() {} }),
+        createStatusBarItem: () => status,
+        registerTreeDataProvider: (_id, p) => { provider = p; return { dispose() {} }; },
+        registerWebviewViewProvider: (_id, p) => { mock.webviewProvider = p; return { dispose() {} }; },
+        showWarningMessage() {}, showInformationMessage() {}, showErrorMessage() {},
+        visibleTextEditors: [],
+      },
+      commands: {
+        registerCommand: (id, fn) => { registered.set(id, fn); return { dispose() {} }; },
+        executeCommand: async () => {},
+      },
+    },
+  };
+  return mock;
+}
+
+function fakeContext() {
+  const store = new Map();
+  return {
+    subscriptions: [],
+    extensionUri: { fsPath: path.join(__dirname, "..") },
+    workspaceState: { get: (k) => store.get(k), update: async (k, v) => store.set(k, v) },
+    globalState: { get: (k, d) => (store.has("g" + k) ? store.get("g" + k) : d), update: async (k, v) => store.set("g" + k, v) },
+    secrets: { get: async () => undefined, store: async () => {} },
+  };
+}
+
+function loadExtension(mock) {
+  const orig = Module._load;
+  Module._load = function (request, ...rest) {
+    if (request === "vscode") return mock.api;
+    return orig.call(this, request, ...rest);
+  };
+  try {
+    delete require.cache[require.resolve("../extension")];
+    return require("../extension");
+  } finally {
+    Module._load = orig;
+  }
+}
+
+test("activate registers every contributed command and shows the off state", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  for (const c of pkg.contributes.commands) assert.ok(mock.registered.has(c.command), c.command);
+  assert.match(mock.status.text, /AgentForge: off/);
+  ext.deactivate();
+});
+
+test("task list comes from the real CLI in a workspace", { skip: !process.env.AGENTFORGE_PYTHON }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  fs.mkdirSync(path.join(dir, ".agentforge"));
+  fs.writeFileSync(path.join(dir, ".agentforge", "config.toml"), "[repos.api]\npath = 'api'\n");
+  const mock = mockVscode(dir, { pythonPath: process.env.AGENTFORGE_PYTHON, refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  assert.match(mock.status.text, /AgentForge: workspace/);
+  await mock.provider.refresh();
+  assert.deepStrictEqual(mock.provider.tasks, []);
+  assert.ok(!mock.lines.join("").includes("Could not read task status"), mock.lines.join(""));
+  ext.deactivate();
+});
+
+
+test("panel HTML has a strict CSP and every element the script uses", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  const html = mock.webviewProvider._html({ cspSource: "vscode-resource:", asWebviewUri: (u) => u.fsPath }, { fsPath: "/m" });
+  assert.match(html, /default-src 'none'/);
+  assert.match(html, /script-src 'nonce-/);
+  const script = fs.readFileSync(path.join(__dirname, "..", "media", "main.js"), "utf8");
+  const ids = [...script.matchAll(/\$\("#([a-z-]+)/g)].map((m) => m[1]);
+  assert.ok(ids.length > 10);
+  for (const id of new Set(ids)) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  for (const w of ["Fetching", "Ebbing"]) assert.ok(html.includes(w));
+  ext.deactivate();
+});
+
+test("CLI version check", () => {
+  assert.ok(lib.versionAtLeast("0.4.0.dev0"));
+  assert.ok(!lib.versionAtLeast("0.3.0.dev0"));
+  assert.ok(lib.versionAtLeast("1.0.0\n"));
+  assert.ok(!lib.versionAtLeast("0.1.0.dev0"));
+  assert.ok(!lib.versionAtLeast(""));
+});

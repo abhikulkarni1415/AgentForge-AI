@@ -38,7 +38,15 @@ def run_command(name: str, command: str, cwd, timeout_s: int = 900, env: dict | 
     full_env = {**os.environ, **env} if env else None
     try:
         proc = subprocess.run(
-            command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout_s, env=full_env
+            command,
+            shell=True,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            env=full_env,
         )
         code, out = proc.returncode, (proc.stdout + proc.stderr)
     except subprocess.TimeoutExpired:

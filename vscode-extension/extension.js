@@ -1,0 +1,386 @@
+"use strict";
+// AgentForge Kernel for VS Code. It only calls the `agentforge` CLI (python -m agentforge); it never edits code
+// itself, never merges, and never reads credentials. When the Kernel is off, nothing here touches the project.
+const vscode = require("vscode");
+const cp = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const lib = require("./lib");
+const { ChatViewProvider } = require("./chatView");
+
+let output;
+let statusItem;
+let tree;
+let timer;
+let panel;
+
+function root() {
+  const folders = vscode.workspace.workspaceFolders;
+  return folders && folders.length ? folders[0].uri.fsPath : undefined;
+}
+
+function python() {
+  return lib.pythonCommand(vscode.workspace.getConfiguration("agentforge").get("pythonPath"), process.platform);
+}
+
+// Run the CLI and collect its output. `show` streams it to the output channel as well.
+function cli(args, { show = false } = {}) {
+  const r = root();
+  return new Promise((resolve) => {
+    if (!r) return resolve({ code: 1, out: "Open a folder first." });
+    const argv = lib.cliArgs(r, args);
+    if (show) {
+      output.show(true);
+      output.appendLine(`$ ${python()} ${argv.join(" ")}`);
+    }
+    let out = "";
+    let proc;
+    try {
+      proc = cp.spawn(python(), argv, { cwd: r, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+    } catch (err) {
+      return resolve({ code: 1, out: String(err) });
+    }
+    const onData = (d) => {
+      const s = d.toString();
+      out += s;
+      if (show) output.append(s);
+    };
+    proc.stdout.on("data", onData);
+    proc.stderr.on("data", onData);
+    proc.on("error", (err) => {
+      const msg = `Could not start ${python()}: ${err.message}. Set "agentforge.pythonPath" in Settings.`;
+      if (show) output.appendLine(msg);
+      resolve({ code: 1, out: msg });
+    });
+    proc.on("close", (code) => {
+      if (show) output.appendLine(`(exit ${code})\n`);
+      resolve({ code, out });
+    });
+  });
+}
+
+// ---------------------------------------------------------------- status bar
+function updateStatusBar() {
+  const r = root();
+  if (!r) return statusItem.hide();
+  const state = lib.projectState(r);
+  const label = { off: "off", on: "on", workspace: "workspace" }[state];
+  statusItem.text = `$(${state === "off" ? "circle-slash" : "rocket"}) AgentForge: ${label}`;
+  statusItem.tooltip =
+    state === "off"
+      ? "AgentForge is off. Claude Code and Codex work exactly as usual. Click to switch on."
+      : state === "workspace"
+        ? "Multi-repo workspace. Click for actions."
+        : "AgentForge is on for this repository. Click to switch off.";
+  statusItem.show();
+  vscode.commands.executeCommand("setContext", "agentforge.state", state);
+}
+
+// ---------------------------------------------------------------- task tree
+class TaskTree {
+  constructor() {
+    this.emitter = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this.emitter.event;
+    this.tasks = [];
+  }
+  async refresh() {
+    const r = root();
+    const state = r ? lib.projectState(r) : "off";
+    if (state === "off") {
+      this.tasks = [];
+    } else {
+      const res = await cli(state === "workspace" ? ["workspace", "status", "--json"] : ["status", "--json"]);
+      try {
+        this.tasks = JSON.parse(res.out);
+      } catch {
+        this.tasks = [];
+        output.appendLine(`Could not read task status:\n${res.out}`);
+      }
+    }
+    this.emitter.fire();
+    schedule();
+  }
+  getTreeItem(t) {
+    const item = new vscode.TreeItem(
+      t.id,
+      t.children && t.children.length
+        ? vscode.TreeItemCollapsibleState.Expanded
+        : vscode.TreeItemCollapsibleState.None,
+    );
+    item.description = lib.describe(t);
+    item.tooltip = `${t.id}\n${t.status}${t.branch ? `\nbranch ${t.branch}` : ""}`;
+    item.iconPath = new vscode.ThemeIcon(lib.ICONS[t.status] || "circle-outline");
+    item.contextValue = lib.contextValue(t);
+    item.command = { command: "agentforge.showTask", title: "Show", arguments: [t] };
+    return item;
+  }
+  getChildren(t) {
+    return t ? t.children || [] : lib.buildTree(this.tasks);
+  }
+}
+
+function schedule() {
+  clearTimeout(timer);
+  const secs = vscode.workspace.getConfiguration("agentforge").get("refreshSeconds") || 0;
+  if (secs > 0 && lib.anyRunning(tree.tasks)) timer = setTimeout(() => tree.refresh(), secs * 1000);
+}
+
+// ---------------------------------------------------------------- commands
+async function toggle() {
+  const r = root();
+  if (!r) return vscode.window.showWarningMessage("Open a folder first.");
+  const state = lib.projectState(r);
+  if (state === "off") {
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: "Switch on for this repository", id: "on" },
+        { label: "Make this folder a multi-repo workspace", id: "ws" },
+      ],
+      { placeHolder: "AgentForge is off for this folder" },
+    );
+    if (!pick) return;
+    if (pick.id === "ws") return initWorkspace();
+    const res = await cli(["enable"], { show: true });
+    if (res.code !== 0) vscode.window.showErrorMessage("AgentForge could not be switched on. See the output.");
+  } else {
+    const actions =
+      state === "workspace"
+        ? ["Plan a change across repositories", "Run task file", "Show tasks"]
+        : ["Switch off (restore files)", "Run task file", "Show tasks"];
+    const pick = await vscode.window.showQuickPick(actions, { placeHolder: `AgentForge is ${state}` });
+    if (!pick) return;
+    if (pick.startsWith("Switch off")) await cli(["disable"], { show: true });
+    else if (pick.startsWith("Plan")) return ask();
+    else if (pick.startsWith("Run")) return runTask();
+    else vscode.commands.executeCommand("agentforgeTasks.focus");
+  }
+  updateStatusBar();
+  tree.refresh();
+}
+
+async function initWorkspace() {
+  const r = root();
+  if (!r) return vscode.window.showWarningMessage("Open a folder first.");
+  const found = lib.childGitRepos(r);
+  let repos = [];
+  if (found.length) {
+    const picks = await vscode.window.showQuickPick(
+      found.map((p) => ({ label: path.basename(p), description: p, picked: true })),
+      { canPickMany: true, placeHolder: "Repositories to include in the workspace" },
+    );
+    if (!picks) return;
+    repos = picks.map((p) => p.description);
+  }
+  if (!repos.length) {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFolders: true,
+      canSelectFiles: false,
+      canSelectMany: true,
+      openLabel: "Add repositories",
+    });
+    if (!uris) return;
+    repos = uris.map((u) => u.fsPath);
+  }
+  const res = await cli(["workspace", "init", ...repos], { show: true });
+  if (res.code !== 0) vscode.window.showErrorMessage("Workspace setup failed. See the output.");
+  updateStatusBar();
+  tree.refresh();
+}
+
+async function ask() {
+  const r = root();
+  if (!r || lib.projectState(r) !== "workspace") {
+    const go = await vscode.window.showInformationMessage(
+      "Planning across repositories needs a multi-repo workspace.",
+      "Set it up",
+    );
+    if (go) await initWorkspace();
+    return;
+  }
+  const request = await vscode.window.showInputBox({
+    prompt: "What should change? AgentForge plans which repositories need work. Nothing runs until you approve.",
+    placeHolder: "e.g. Add OTP to login in the API and the web app",
+    ignoreFocusOut: true,
+  });
+  if (!request) return;
+  const res = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "AgentForge is planning (read-only)…" },
+    () => cli(["workspace", "ask", request], { show: true }),
+  );
+  const m = res.out.match(/Plan written to (.+\.toml)/);
+  if (res.code !== 0 || !m) return vscode.window.showErrorMessage("Planning failed. See the AgentForge output.");
+  const plan = m[1].trim();
+  await vscode.window.showTextDocument(vscode.Uri.file(plan));
+  const go = await vscode.window.showInformationMessage(
+    "Plan ready. Check or edit it, then run it.",
+    "Run this plan",
+  );
+  if (go) await runTask(vscode.Uri.file(plan));
+  tree.refresh();
+}
+
+async function runTask(uri) {
+  let file = uri && uri.fsPath;
+  if (!file) {
+    const ed = vscode.window.activeTextEditor;
+    if (ed && ed.document.fileName.endsWith(".toml")) file = ed.document.fileName;
+  }
+  if (!file) {
+    const picked = await vscode.window.showOpenDialog({ filters: { "Task file": ["toml"] }, openLabel: "Run task" });
+    if (!picked) return;
+    file = picked[0].fsPath;
+  }
+  const ed = vscode.window.visibleTextEditors.find((e) => e.document.fileName === file);
+  if (ed && ed.document.isDirty) await ed.document.save();
+  const multi = lib.isMultiRepoTask(fs.readFileSync(file, "utf8"));
+  const args = multi ? ["workspace", "run", file] : ["run", file];
+  setTimeout(() => tree.refresh(), 2000);
+  const res = await cli(args, { show: true });
+  tree.refresh();
+  const msg = res.code === 0 ? "Task verified. Review the branch and merge it yourself." : "Task stopped. See the output.";
+  (res.code === 0 ? vscode.window.showInformationMessage : vscode.window.showWarningMessage)(msg);
+}
+
+async function resume(task) {
+  let id = task && task.id;
+  if (!id) {
+    const items = tree.tasks.filter((t) => lib.RESUMABLE.has(t.status) && !t.id.includes("--"));
+    if (!items.length) return vscode.window.showInformationMessage("No paused tasks.");
+    const pick = await vscode.window.showQuickPick(items.map((t) => ({ label: t.id, description: t.status })));
+    if (!pick) return;
+    id = pick.label;
+  }
+  const ws = lib.projectState(root()) === "workspace";
+  await cli(ws ? ["workspace", "resume", id] : ["resume", id], { show: true });
+  tree.refresh();
+}
+
+async function showTask(task) {
+  const ws = lib.projectState(root()) === "workspace";
+  await cli(ws ? ["workspace", "status", task.id] : ["status", task.id], { show: true });
+}
+
+async function openWorktree(task) {
+  if (!task || !task.worktree || !fs.existsSync(task.worktree)) {
+    return vscode.window.showInformationMessage("This task has no worktree on disk (yet).");
+  }
+  vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(task.worktree), { forceNewWindow: true });
+}
+
+async function setupMcp() {
+  const pick = await vscode.window.showQuickPick(
+    [
+      { label: "Claude Code: write .mcp.json in this folder", id: "write" },
+      { label: "Show settings for Claude Code and Codex", id: "show" },
+    ],
+    { placeHolder: "Let Claude Code or Codex use AgentForge from their chat" },
+  );
+  if (!pick) return;
+  await cli(pick.id === "write" ? ["mcp", "config", "--write"] : ["mcp", "config"], { show: true });
+}
+
+function activate(context) {
+  output = vscode.window.createOutputChannel("AgentForge");
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  statusItem.command = "agentforge.toggle";
+  tree = new TaskTree();
+  const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
+  reg("agentforge.toggle", toggle);
+  reg("agentforge.initWorkspace", initWorkspace);
+  reg("agentforge.ask", ask);
+  reg("agentforge.runTask", runTask);
+  reg("agentforge.resume", resume);
+  reg("agentforge.refresh", () => tree.refresh());
+  reg("agentforge.showTask", showTask);
+  reg("agentforge.openWorktree", openWorktree);
+  reg("agentforge.doctor", () => cli(["doctor"], { show: true }));
+  reg("agentforge.setupMcp", setupMcp);
+  panel = new ChatViewProvider(context, {
+    root,
+    python,
+    projectState: lib.projectState,
+    refreshTasks: () => tree.refresh(),
+    output,
+  });
+  const focusChat = async () => {
+    try {
+      await vscode.commands.executeCommand("agentforge.chat.focus");
+    } catch {
+      // The chat lives in the Secondary Side Bar (right). Older VS Code versions cannot host extension views there.
+      const pick = await vscode.window.showWarningMessage(
+        "AgentForge chat could not open. Reload the window after installing; if it still fails, update VS Code " +
+          "(the chat uses the right-hand Secondary Side Bar).",
+        "Reload Window",
+      );
+      if (pick) vscode.commands.executeCommand("workbench.action.reloadWindow");
+    }
+  };
+  reg("agentforge.openChat", focusChat);
+  reg("agentforge.addSelection", async () => {
+    await focusChat();
+    panel._attach();
+  });
+  reg("agentforge.addProvider", async () => {
+    await focusChat();
+    panel._addProvider();
+  });
+  reg("agentforge.showUsage", async () => {
+    await focusChat();
+    if (panel.view) panel.view.webview.postMessage({ type: "showTab", tab: "usage" });
+  });
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider("agentforge.chat", panel, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+  );
+  context.subscriptions.push(
+    output,
+    statusItem,
+    vscode.window.registerTreeDataProvider("agentforgeTasks", tree),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      updateStatusBar();
+      tree.refresh();
+    }),
+    { dispose: () => clearTimeout(timer) },
+  );
+  const r = root();
+  if (r) {
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(r, ".agentforge/{config.toml,ledger.sqlite3*}"),
+    );
+    const onChange = () => {
+      updateStatusBar();
+      panel.refresh();
+    };
+    watcher.onDidCreate(onChange);
+    watcher.onDidDelete(onChange);
+    context.subscriptions.push(watcher);
+  }
+  updateStatusBar();
+  tree.refresh();
+  checkCli();
+}
+
+// The extension needs a matching AgentForge command line. Say so plainly instead of failing later.
+async function checkCli() {
+  const res = await cli(["--version"]);
+  const fix = "In your AgentForge folder run: git pull, then pip install -e .";
+  if (res.code !== 0) {
+    const pick = await vscode.window.showWarningMessage(
+      `AgentForge was not found for "${python()}". Install it (pip install -e . in the AgentForge folder) or set ` +
+        "AgentForge: Python Path.",
+      "Open Settings",
+    );
+    if (pick) vscode.commands.executeCommand("workbench.action.openSettings", "agentforge.pythonPath");
+  } else if (!lib.versionAtLeast(res.out)) {
+    vscode.window.showWarningMessage(
+      `AgentForge ${res.out.trim()} is older than this extension needs (${lib.MIN_CLI}). ${fix}`,
+    );
+  }
+}
+
+function deactivate() {
+  clearTimeout(timer);
+}
+
+module.exports = { activate, deactivate };

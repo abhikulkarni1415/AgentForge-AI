@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -125,7 +126,8 @@ def _print_outcome(led, out) -> None:
     print(f"{out.task_id}: {out.status}. {out.detail}")
     print(
         f"  tokens in {_fmt(u.input_tokens)}, out {_fmt(u.output_tokens)}, cache read "
-        f"{_fmt(u.cache_read_tokens)}, API-equivalent cost {_fmt(u.cost_usd)} USD"
+        f"{_fmt(u.cache_read_tokens)}, cache write {_fmt(u.cache_write_tokens)}, "
+        f"API-equivalent cost {_fmt(u.cost_usd)} USD"
     )
     missing = led.unmeasured_runs(out.task_id)
     if missing:
@@ -207,7 +209,7 @@ def cmd_handoff(args) -> int:
 
 
 def cmd_doctor(args) -> int:
-    root = _root(args)
+    root = _ws_root(args)
     cfg = Config.load(root)
     print(f"agentforge {__version__}; project {'enabled' if _enabled(root) else 'NOT enabled'}: {root}")
     adapters = build_adapters(cfg)
@@ -246,7 +248,7 @@ def _ws_open(args):
 
 
 def _repo_name(path: Path) -> str:
-    name = re.sub(r"[^a-z0-9-]+", "-", path.name.lower()).strip("-")[:21]
+    name = re.sub(r"[^a-z0-9-]+", "-", path.name.lower()).strip("-")[:40].strip("-")
     return name or "repo"
 
 
@@ -261,11 +263,16 @@ def _add_repos(root: Path, paths: list[str], names: list[str] | None) -> list[tu
         except (GitError, OSError):
             sys.exit(f"error: {path} is not a git repository")
         name = names[i] if names and i < len(names) else _repo_name(top)
-        if not re.match(r"^[a-z0-9][a-z0-9-]{0,20}$", name):
-            sys.exit(f"error: repo name '{name}' must be 1-21 chars of lowercase letters, digits and hyphens")
+        if not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", name):
+            sys.exit(f"error: repo name '{name}' must be 1-40 chars of lowercase letters, digits and hyphens")
+        if any(Path(p).resolve() == top for p in existing.values()) or top in dict(added).values():
+            print(f"skipped {top}: already in this workspace")
+            continue
         if name in existing or name in dict(added):
-            sys.exit(f"error: a repository named '{name}' is already in this workspace")
+            sys.exit(f"error: a different repository named '{name}' is already in this workspace; use --name")
         added.append((name, top))
+    if not added:
+        return added
     with cfg_path.open("a") as fh:
         for name, top in added:
             fh.write(f"\n[repos.{name}]\npath = '{top.as_posix()}'\n")
@@ -359,6 +366,166 @@ def cmd_ws_ask(args) -> int:
     out = WorkspaceRunner(cfg, led, build_adapters(cfg)).run(spec)
     _print_ws_outcome(led, spec.id, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+# ---------------------------------------------------------------- panel back end: chat, providers, usage
+def _console_open(args):
+    root = _ws_root(args)
+    _guard(root)
+    return _open(root)
+
+
+def _emit(data, as_json: bool, text: str) -> None:
+    print(json.dumps(data, indent=1) if as_json else text)
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def cmd_chat(args) -> int:
+    from .console import ConsoleError, chat
+
+    cfg, led = _console_open(args)
+    prompt = " ".join(args.prompt) if args.prompt and args.prompt != ["-"] else sys.stdin.read()
+
+    def emit(ev: dict) -> None:  # one JSON object per line, flushed so the panel can show it at once
+        sys.stdout.write(json.dumps(ev) + "\n")
+        sys.stdout.flush()
+
+    previous = None
+    if args.stream and os.name != "nt":
+        # The panel's Stop sends SIGTERM; turn it into KeyboardInterrupt so the provider CLI is stopped too.
+        previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        res = chat(
+            cfg,
+            led,
+            build_adapters(cfg),
+            prompt,
+            args.provider,
+            args.session,
+            args.resume,
+            on_event=emit if args.stream else None,
+        )
+    except ConsoleError as exc:
+        res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+    if args.stream:
+        emit({"type": "done", **res})
+        return 0 if res["ok"] else 2
+    u = res.get("usage") or {}
+    _emit(
+        res,
+        args.json,
+        (res["text"] if res["ok"] else f"error: {res['error']}")
+        + f"\n[{res.get('provider', '-')}] tokens in {_fmt(u.get('input_tokens'))} out {_fmt(u.get('output_tokens'))}",
+    )
+    return 0 if res["ok"] else 2
+
+
+def cmd_providers(args) -> int:
+    from .console import (
+        ConsoleError,
+        add_provider,
+        hint,
+        provider_rows,
+        set_chat_speed,
+        set_enabled,
+        set_endpoint,
+    )
+
+    root = _ws_root(args)
+    action = args.action or "list"
+    if action != "list" and not args.name:
+        sys.exit(f"error: `providers {action}` needs a provider name")
+    if action == "add" and not (args.base_url and args.key_env):
+        sys.exit("error: `providers add` needs --base-url and --key-env")
+    try:
+        if action == "add":
+            add_provider(root, args.name, args.base_url, args.model, args.key_env, args.role)
+            print(f"added provider {args.name}; put its key in the environment variable {args.key_env}")
+            return 0
+        if action == "set":
+            if not (args.base_url or args.model_given):
+                sys.exit("error: `providers set` needs --base-url and/or --model")
+            set_endpoint(root, args.name, args.base_url, args.model if args.model_given else None)
+            print(f"updated {args.name}")
+            return 0
+        if action == "speed":
+            if not (args.model_given or args.turns or args.effort or args.fast_start):
+                sys.exit("error: `providers speed` needs --model, --turns, --effort and/or --fast-start")
+            set_chat_speed(
+                root,
+                args.name,
+                model=args.model if args.model_given else None,
+                max_turns=args.turns,
+                effort=args.effort,
+                fast_start=None if args.fast_start is None else args.fast_start == "on",
+            )
+            print(f"updated chat speed for {args.name}")
+            return 0
+        if action in ("enable", "disable"):
+            set_enabled(root, args.name, action == "enable")
+            print(f"{args.name} {action}d")
+            return 0
+    except ConsoleError as exc:
+        sys.exit(f"error: {exc}")
+    cfg = Config.load(root)
+    adapters = build_adapters(cfg)
+    if action == "test":
+        if args.name not in adapters:
+            sys.exit(f"error: unknown provider '{args.name}'")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = adapters[args.name].run(
+                RunRequest("Reply with OK", Path(tmp), read_only=True, max_turns=1, timeout_s=180)
+            )
+        data = {
+            "name": args.name,
+            "ok": res.ok,
+            "measured": res.usage.measured,
+            "input_tokens": res.usage.input_tokens,
+            "output_tokens": res.usage.output_tokens,
+            "error": hint(args.name, res.error),
+            "error_kind": res.error_kind,
+        }
+        _emit(data, args.json, f"{args.name}: {'pass' if res.ok else 'FAIL'} {res.error or ''}".strip())
+        return 0 if res.ok else 2
+    rows = provider_rows(cfg, adapters)
+    lines = [
+        f"{r['name']:<12} {'on ' if r['enabled'] else 'off'} {r['type']:<10} role={r['role']:<9} "
+        + (
+            "key set"
+            if r["key_set"]
+            else "key missing"
+            if r["kind"] == "http"
+            else "installed"
+            if r["installed"]
+            else "not installed"
+        )
+        for r in rows
+    ]
+    _emit(rows, args.json, "\n".join(lines))
+    return 0
+
+
+def cmd_usage(args) -> int:
+    from .console import usage_summary
+
+    cfg, led = _console_open(args)
+    data = usage_summary(led)
+    lines = [f"{'provider':<12}{'runs':>6}{'in':>14}{'out':>12}{'cache read':>14}{'cache write':>14}{'unmeasured':>12}"]
+    for p in data["providers"]:
+        lines.append(
+            f"{p['provider'] or '-':<12}{p['runs']:>6}{_fmt(p['input_tokens']):>14}{_fmt(p['output_tokens']):>12}"
+            f"{_fmt(p['cache_read_tokens']):>14}{_fmt(p['cache_write_tokens']):>14}{p['unmeasured_runs']:>12}"
+        )
+    _emit(data, args.json, "\n".join(lines))
+    return 0
 
 
 # ---------------------------------------------------------------- MCP server
@@ -465,6 +632,29 @@ def main(argv=None) -> int:
     wk.add_argument("request", nargs="+")
     wk.add_argument("--yes", action="store_true", help="run the plan straight away instead of only writing it")
     wk.set_defaults(fn=cmd_ws_ask)
+    c = sub.add_parser("chat", help="one read-only message to a provider (reads the prompt from stdin with -)")
+    c.add_argument("prompt", nargs="*")
+    c.add_argument("--provider", default="auto")
+    c.add_argument("--session", help="chat session name; usage is grouped under it")
+    c.add_argument("--resume", help="provider session id to continue")
+    c.add_argument("--json", action="store_true")
+    c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
+    c.set_defaults(fn=cmd_chat)
+    pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
+    pv.add_argument("action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test"])
+    pv.add_argument("name", nargs="?")
+    pv.add_argument("--base-url")
+    pv.add_argument("--model", default=None)
+    pv.add_argument("--key-env")
+    pv.add_argument("--role", default="summaries")
+    pv.add_argument("--turns", type=int, help="speed: most tool turns per chat answer")
+    pv.add_argument("--effort", choices=["low", "medium", "high", "default"], help="speed: reasoning effort in chat")
+    pv.add_argument("--fast-start", choices=["on", "off"], help="speed: skip loading MCP servers in chat")
+    pv.add_argument("--json", action="store_true")
+    pv.set_defaults(fn=cmd_providers)
+    us = sub.add_parser("usage", help="token use per provider")
+    us.add_argument("--json", action="store_true")
+    us.set_defaults(fn=cmd_usage)
     m = sub.add_parser("mcp", help="MCP server for Claude Code, Codex and other MCP clients")
     msub = m.add_subparsers(dest="mcmd", required=True)
     msub.add_parser("serve", help="serve MCP over stdio (started by the client)").set_defaults(fn=cmd_mcp_serve)
@@ -472,6 +662,9 @@ def main(argv=None) -> int:
     mc.add_argument("--write", action="store_true", help="also write .mcp.json in this folder for Claude Code")
     mc.set_defaults(fn=cmd_mcp_config)
     args = p.parse_args(argv)
+    if getattr(args, "cmd", None) == "providers":
+        args.model_given = args.model is not None
+        args.model = args.model or "auto"
     return args.fn(args)
 
 

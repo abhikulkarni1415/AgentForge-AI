@@ -1,0 +1,281 @@
+"use strict";
+// Pure helpers for the AgentForge extension. No VS Code API here, so they can be tested with `node --test`.
+const fs = require("fs");
+const path = require("path");
+
+const DONE = new Set(["awaiting_approval", "completed"]);
+const RESUMABLE = new Set(["paused", "running", "needs_review", "queued"]);
+const ICONS = {
+  awaiting_approval: "pass",
+  completed: "check",
+  running: "sync~spin",
+  paused: "debug-pause",
+  failed: "error",
+  needs_review: "eye",
+  queued: "clock",
+};
+
+function pythonCommand(setting, platform) {
+  if (setting && setting.trim()) return setting.trim();
+  return platform === "win32" ? "python" : "python3";
+}
+
+function cliArgs(root, args) {
+  return ["-m", "agentforge", "-C", root, ...args];
+}
+
+function projectState(root) {
+  const cfg = path.join(root, ".agentforge", "config.toml");
+  if (!fs.existsSync(cfg)) return "off";
+  const text = fs.readFileSync(cfg, "utf8");
+  return /^\s*\[repos\.[^\]]+\]/m.test(text) ? "workspace" : "on";
+}
+
+function isMultiRepoTask(text) {
+  return /^\s*\[\[task\.repos\]\]/m.test(text);
+}
+
+function childGitRepos(root) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith(".") && fs.existsSync(path.join(root, e.name, ".git")))
+    .map((e) => path.join(root, e.name));
+}
+
+function fmtTokens(n) {
+  return n === null || n === undefined ? "unknown" : Number(n).toLocaleString("en-US");
+}
+
+// Group workspace sub-tasks (`<id>--<repo>`) under their parent task.
+function buildTree(tasks) {
+  const byId = new Map(tasks.map((t) => [t.id, { ...t, children: [] }]));
+  const roots = [];
+  for (const t of byId.values()) {
+    const i = t.id.indexOf("--");
+    const parent = i > 0 ? byId.get(t.id.slice(0, i)) : undefined;
+    if (parent) parent.children.push(t);
+    else roots.push(t);
+  }
+  return roots.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+}
+
+function describe(task) {
+  return `${task.status} · in ${fmtTokens(task.input_tokens)} / out ${fmtTokens(task.output_tokens)}`;
+}
+
+function contextValue(task) {
+  if (RESUMABLE.has(task.status) && !task.id.includes("--")) return "resumable";
+  return task.worktree ? "worktree" : "task";
+}
+
+function anyRunning(tasks) {
+  return tasks.some((t) => t.status === "running");
+}
+
+module.exports = {
+  DONE,
+  ICONS,
+  RESUMABLE,
+  anyRunning,
+  buildTree,
+  childGitRepos,
+  cliArgs,
+  contextValue,
+  describe,
+  fmtTokens,
+  isMultiRepoTask,
+  projectState,
+  pythonCommand,
+};
+
+// ---------------------------------------------------------------- chat panel helpers
+// Forge-themed status words shown while a provider is working.
+const STATUS_WORDS = [
+  "Thinking", "Fetching", "Ebbing", "Forging", "Smelting", "Tempering", "Hammering", "Kindling", "Annealing",
+  "Pondering", "Sifting", "Weaving", "Distilling", "Untangling", "Charting", "Mulling", "Polishing", "Brewing",
+  "Sketching", "Stoking", "Quenching", "Riveting", "Whittling", "Assaying",
+];
+
+function statusWord(seed) {
+  const i = Math.abs(Math.floor(seed)) % STATUS_WORDS.length;
+  return STATUS_WORDS[i];
+}
+
+function newSession(now = Date.now()) {
+  return { id: `s${now.toString(36)}`, title: "New chat", created: now, messages: [], providerSessions: {} };
+}
+
+function sessionTitle(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  return t.length > 40 ? `${t.slice(0, 39)}…` : t || "New chat";
+}
+
+const SLASH = {
+  "/help": "Show what the panel can do",
+  "/clear": "Start a new chat",
+  "/plan": "Plan a change across repositories: /plan <what should change>",
+  "/task": "Run a Kernel task in an isolated worktree: /task <what should change>",
+  "/status": "Show AgentForge tasks",
+  "/usage": "Show token use per provider",
+  "/providers": "Show and connect providers",
+};
+
+function parseSlash(text) {
+  const m = String(text || "").match(/^\s*(\/[a-z]+)(?:\s+([\s\S]*))?$/);
+  if (!m || !SLASH[m[1]]) return null;
+  return { command: m[1], rest: (m[2] || "").trim() };
+}
+
+function slug(text, limit = 30) {
+  const s = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return s.slice(0, limit).replace(/-+$/g, "") || "task";
+}
+
+function tomlString(s) {
+  return JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
+}
+
+function taskToml(objective, acceptance, now = Date.now()) {
+  const id = `${slug(objective, 30)}-${now.toString(36).slice(-5)}`;
+  const tests = (Array.isArray(acceptance) ? acceptance : [acceptance]).map((c) => String(c).trim()).filter(Boolean);
+  if (!tests.length) throw new Error("A task needs at least one test command that proves it works.");
+  const body = [
+    "[task]",
+    `id = ${tomlString(id)}`,
+    `objective = ${tomlString(objective)}`,
+    `acceptance = [${tests.map(tomlString).join(", ")}]`,
+    "",
+  ].join("\n");
+  return { id, body };
+}
+
+function parsePlanPath(out) {
+  const m = String(out || "").match(/Plan written to (.+?\.toml)/);
+  return m ? m[1].trim() : null;
+}
+
+function parseJson(out) {
+  const text = String(out || "").trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+// Spawn the CLI. Returns { done: Promise<{code, out}>, kill() }. `spawn` is injectable for tests.
+// Parse one line of `agentforge chat --stream` output; anything that is not an event object is ignored.
+function parseEvent(line) {
+  const t = String(line || "").trim();
+  if (!t.startsWith("{")) return null;
+  try {
+    const ev = JSON.parse(t);
+    return ev && typeof ev.type === "string" ? ev : null;
+  } catch {
+    return null;
+  }
+}
+
+// Put the panel's and the CLI's timings on one clock. waited_s is what the user waited (panel clock); the CLI
+// reports its own stages from its start, so start-up (Python launch, imports, exit) is the difference.
+function answerTimes(waitedS, data) {
+  const t = (data && data.timings) || {};
+  const py = data && typeof data.elapsed_s === "number" ? data.elapsed_s : null;
+  const startup = py === null ? null : Math.max(0, Math.round((waitedS - py) * 10) / 10);
+  const out = { elapsed_s: waitedS };
+  if (startup === null) return out;
+  const at = (v) => (typeof v === "number" ? Math.round((startup + v) * 10) / 10 : undefined);
+  out.first_s = at(t.first_token);
+  out.timings = { startup, setup: at(t.setup), connected: at(t.connected), first_token: out.first_s, provider_done: at(t.total) };
+  return out;
+}
+
+function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = process.platform } = {}) {
+  let proc;
+  let out = "";
+  const done = new Promise((resolve) => {
+    try {
+      proc = spawn(command, argv, { cwd, env });
+    } catch (err) {
+      return resolve({ code: 1, out: String(err) });
+    }
+    const feed = (d) => {
+      const s = d.toString();
+      out += s;
+      if (onData) onData(s);
+    };
+    proc.stdout.on("data", feed);
+    proc.stderr.on("data", feed);
+    proc.on("error", (err) => resolve({ code: 1, out: `Could not start ${command}: ${err.message}` }));
+    proc.on("close", (code) => resolve({ code: code === null ? 130 : code, out }));
+    if (input !== undefined) proc.stdin.end(input);
+    else proc.stdin.end();
+  });
+  // Stop the whole process tree: on Windows the provider CLI is a child of Python and would keep running.
+  const kill = () => {
+    if (!proc) return;
+    if (platform === "win32" && proc.pid) {
+      try {
+        spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    proc.kill();
+  };
+  return { done, kill };
+}
+
+function formatTokens(n) {
+  if (n === null || n === undefined) return "unknown";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+
+module.exports.STATUS_WORDS = STATUS_WORDS;
+module.exports.SLASH = SLASH;
+Object.assign(module.exports, {
+  answerTimes,
+  formatTokens,
+  newSession,
+  parseJson,
+  parseEvent,
+  parsePlanPath,
+  parseSlash,
+  sessionTitle,
+  slug,
+  spawnCli,
+  statusWord,
+  taskToml,
+});
+
+const MIN_CLI = "0.4.0";
+
+// True when a version like "0.3.0.dev0" is at least `min` (compares the numeric parts only).
+function versionAtLeast(version, min = MIN_CLI) {
+  const parse = (v) => String(v || "").trim().split(".").slice(0, 3).map((x) => parseInt(x, 10) || 0);
+  const a = parse(version);
+  const b = parse(min);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+Object.assign(module.exports, { MIN_CLI, versionAtLeast });

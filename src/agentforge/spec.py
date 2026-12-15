@@ -11,7 +11,7 @@ from pathlib import Path
 
 KINDS = ("coding", "review", "research", "summaries")
 RISKS = ("low", "medium", "high")
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,99}$")
 
 
 class SpecError(ValueError):
@@ -39,7 +39,7 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         if not _ID.match(self.id or ""):
-            raise SpecError("id must be 1-63 chars of lowercase letters, digits and hyphens")
+            raise SpecError("id must be 1-100 chars of lowercase letters, digits and hyphens")
         if not (self.objective or "").strip():
             raise SpecError("objective is required")
         if self.kind not in KINDS:

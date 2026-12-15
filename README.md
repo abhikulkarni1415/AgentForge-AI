@@ -62,6 +62,13 @@ max_attempts = 2
 Defaults follow the approved plan: Claude for coding, Codex for review, Antigravity for research, FreeLLMAPI
 (off by default) for summaries. Sign in to each CLI yourself; the Kernel never reads or stores credentials.
 
+Chat (`agentforge chat`, used by the VS Code panel) has its own speed settings so quick questions stay quick:
+at most 8 tool turns, Sonnet for Claude, low reasoning effort for Codex, and Claude started without MCP servers.
+Change them per provider with `agentforge providers speed NAME [--model M] [--turns N] [--effort low|medium|high]
+[--fast-start on|off]`; `default` as a model or effort removes the setting. Tasks keep the normal settings.
+`agentforge chat --stream` prints JSON lines as the provider works: `start`, `text` (answer deltas), `tool`
+(for example `Read src/app.py`), `turn`, `status`, and finally `done` with the answer, usage and `elapsed_s`.
+
 ## Multi-repo workspace
 
 Use this when one change spans several repositories (for example an API, a web client and a shared library).
@@ -116,7 +123,7 @@ How it runs:
 | 1. CLI, one repository | terminal | `python -m agentforge enable`, then `run task.toml` |
 | 2. CLI, multi-repo workspace | terminal | `workspace init ...`, then `workspace ask "..."` or `workspace run plan.toml` |
 | 3. MCP server | the Claude Code or Codex chat in VS Code | `python -m agentforge mcp config --write` |
-| 4. VS Code extension | status bar, Explorer view, command palette | branch `kernel-vscode-extension` |
+| 4. VS Code extension | status bar, Explorer view, command palette | [vscode-extension/README.md](vscode-extension/README.md) |
 
 All of them use the same Kernel, ledger and safety rules. Switching a project off leaves Claude Code and Codex unchanged.
 

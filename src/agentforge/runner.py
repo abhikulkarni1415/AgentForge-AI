@@ -148,7 +148,17 @@ class Runner:
             model=pc.extra.get("model"),
         )
         res = self.adapters[provider].run(req)
-        self.ledger.record_usage(spec.id, sid, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
+        self.ledger.record_usage(
+            spec.id,
+            sid,
+            provider,
+            res.usage,
+            model=res.model,
+            raw=(res.raw or "")[-4000:],
+            usage_raw=res.usage_raw,
+            resumed_session=req.resume_session,
+            cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
+        )
         return res, sid
 
     def _gates(self, spec, ws, base, attempt):

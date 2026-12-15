@@ -6,13 +6,20 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..usage import Usage
 
 QUOTA = re.compile(r"rate.?limit|usage limit|quota|too many requests|\b429\b|limit reached", re.I)
-AUTH = re.compile(r"not (logged|signed) in|authentication required|unauthori[sz]ed|\b401\b|please (log|sign) in", re.I)
+AUTH = re.compile(
+    r"not (logged|signed) in|authentication required|unauthori[sz]ed|\b401\b|please (log|sign) in"
+    r"|invalid (api )?key|incorrect api key",
+    re.I,
+)
 
 
 @dataclass
@@ -24,6 +31,11 @@ class RunRequest:
     timeout_s: int = 1800
     resume_session: str | None = None
     model: str | None = None
+    # Chat speed options. Adapters ignore what their CLI does not support.
+    effort: str | None = None  # low | medium | high
+    fast_start: bool = False  # skip loading MCP servers etc. where the CLI allows it
+    # When set, the adapter streams: it calls on_event({"type": "text"|"tool", ...}) while the provider works.
+    on_event: Callable[[dict], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -36,6 +48,9 @@ class RunResult:
     error: str | None = None
     error_kind: str | None = None  # quota | auth | timeout | failed
     raw: str = ""
+    usage_raw: dict | None = None  # the provider's usage object, verbatim
+    # Seconds from the start of run(): "connected" (HTTP headers or first CLI output), "first_token", "total".
+    timings: dict = field(default_factory=dict)
 
 
 def classify(text: str) -> str:
@@ -68,8 +83,16 @@ class Adapter:
     def env(self) -> dict:
         return dict(os.environ)
 
+    def stream_events(self, line: str) -> list[dict]:
+        """Turn one stdout line of a streaming run into panel events. Adapters that stream override this."""
+        return []
+
     def run(self, req: RunRequest) -> RunResult:
         cmd = self.build_command(req)
+        # On Windows the CLIs are .cmd shims that CreateProcess cannot find by bare name.
+        cmd[0] = shutil.which(cmd[0]) or cmd[0]
+        if req.on_event is not None:
+            return self._run_streaming(cmd, req)
         try:
             proc = subprocess.run(
                 cmd,
@@ -77,6 +100,9 @@ class Adapter:
                 env=self.env(),
                 capture_output=True,
                 text=True,
+                # Provider CLIs print UTF-8; Windows would otherwise decode with its ANSI code page and fail.
+                encoding="utf-8",
+                errors="replace",
                 timeout=req.timeout_s,
                 stdin=subprocess.DEVNULL,
             )
@@ -89,3 +115,73 @@ class Adapter:
         if not result.ok and result.error_kind is None:
             result.error_kind = classify(f"{result.error}\n{proc.stderr}\n{proc.stdout[-2000:]}")
         return result
+
+    def _run_streaming(self, cmd: list[str], req: RunRequest) -> RunResult:
+        """Same as run(), but reads stdout line by line and reports progress through req.on_event."""
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=req.workdir,
+                env=self.env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                start_new_session=os.name != "nt",
+            )
+        except FileNotFoundError:
+            return RunResult(False, error=f"{cmd[0]} not found on PATH", error_kind="failed")
+        err_chunks: list[str] = []
+        reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
+        reader.start()
+        timed_out = threading.Event()
+
+        def _kill():
+            timed_out.set()
+            _kill_tree(proc)
+
+        timer = threading.Timer(req.timeout_s, _kill)
+        timer.start()
+        out: list[str] = []
+        t0 = time.monotonic()
+        timings: dict = {}
+        try:
+            for line in proc.stdout:
+                out.append(line)
+                timings.setdefault("connected", round(time.monotonic() - t0, 2))
+                for ev in self.stream_events(line):
+                    if ev.get("type") == "text":
+                        timings.setdefault("first_token", round(time.monotonic() - t0, 2))
+                    try:
+                        req.on_event(ev)
+                    except Exception:  # a broken listener must not break the run
+                        pass
+            proc.wait()
+        except BaseException:  # stopped from the panel (SIGTERM/Ctrl+C): do not leave the CLI running
+            _kill_tree(proc)
+            raise
+        finally:
+            timer.cancel()
+        reader.join(timeout=5)
+        stdout, stderr = "".join(out), "".join(err_chunks)
+        if timed_out.is_set():
+            return RunResult(False, error=f"timed out after {req.timeout_s}s", error_kind="timeout", raw=stdout)
+        result = self.parse(stdout, stderr, proc.returncode)
+        if not result.ok and result.error_kind is None:
+            result.error_kind = classify(f"{result.error}\n{stderr}\n{stdout[-2000:]}")
+        result.timings = {**timings, "total": round(time.monotonic() - t0, 2)}
+        return result
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a CLI and the processes it started (a .cmd shim starts node, a shell script starts children)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+        else:
+            os.killpg(proc.pid, 9)
+    except (OSError, ProcessLookupError):
+        proc.kill()

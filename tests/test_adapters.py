@@ -87,16 +87,43 @@ def test_codex_parse_and_sandbox(tmp_path):
     ad = CodexAdapter()
     r = ad.parse(CODEX_OK, "", 0)
     assert r.ok and r.session_id == "th-9" and r.text == "OK"
+    # normalised: Codex counts cached tokens inside input_tokens (300 = 100 uncached + 200 cached); raw is kept
     assert (r.usage.input_tokens, r.usage.cache_read_tokens, r.usage.output_tokens, r.usage.reasoning_tokens) == (
-        300,
+        100,
         200,
         7,
         3,
     )
+    assert r.usage_raw["turns"][0]["input_tokens"] == 300
     assert "read-only" in ad.build_command(RunRequest("x", tmp_path, read_only=True))
     assert "workspace-write" in ad.build_command(RunRequest("x", tmp_path))
     resume = ad.build_command(RunRequest("x", tmp_path, resume_session="th-9"))
-    assert resume[:4] == ["codex", "exec", "resume", "th-9"]
+    # exec options before `resume`, then the session id and the prompt last
+    assert resume[-3:] == ["resume", "th-9", "x"] and resume.index("--sandbox") < resume.index("resume")
+
+
+def test_cli_output_is_decoded_as_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    """Windows decodes with its ANSI code page by default; a stray byte must not crash the parse (B1)."""
+    import stat
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub = bindir / "codex"
+    good = CODEX_OK.replace("'", "")
+    stub.write_text("#!/bin/sh\nprintf 'caf\\303\\251 \\377\\n'\ncat <<'EOF'\n" + good + "\nEOF\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    seen = {}
+    real_run = __import__("subprocess").run
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real_run(*a, **k)
+
+    monkeypatch.setattr("agentforge.adapters.base.subprocess.run", spy)
+    res = CodexAdapter().run(RunRequest("x", tmp_path, read_only=True))
+    assert seen.get("encoding") == "utf-8" and seen.get("errors") == "replace"
+    assert res.ok and res.text == "OK"
 
 
 def test_codex_failed_turn():
@@ -146,3 +173,24 @@ def test_missing_binary_reports_cleanly(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     res = CodexAdapter().run(RunRequest("x", tmp_path))
     assert not res.ok and "not found" in res.error
+
+
+def test_openai_compat_explains_bad_replies():
+    from agentforge.adapters.openai_compat import OpenAICompatAdapter
+
+    a = OpenAICompatAdapter()
+    html = a.parse_body("<!DOCTYPE html><html><body>FreeLLMAPI dashboard</body></html>")
+    assert not html.ok and "/v1" in html.error
+    err = a.parse_body('{"error": {"message": "Invalid API key"}}')
+    assert not err.ok and "Invalid API key" in err.error and err.error_kind == "auth"
+    odd = a.parse_body('{"result": "hi"}')
+    assert not odd.ok and "result" in odd.error
+    parts = a.parse_body('{"choices": [{"message": {"content": [{"type": "text", "text": "Hi"}]}}]}')
+    assert parts.ok and parts.text == "Hi" and parts.usage.input_tokens is None
+    sse = (
+        'data: {"model": "m", "choices": [{"delta": {"content": "O"}}]}\n\n'
+        'data: {"choices": [{"delta": {"content": "K"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}\n\n'
+        "data: [DONE]\n"
+    )
+    s = a.parse_body(sse)
+    assert s.ok and s.text == "OK" and s.usage.input_tokens == 5 and s.model == "m"
