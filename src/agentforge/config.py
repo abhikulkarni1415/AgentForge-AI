@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 STATE_DIR = ".agentforge"
@@ -68,10 +68,16 @@ class Config:
     routing: dict[str, list[str]]
     always_gates: list[str]
     secret_scan: bool
+    repos: dict[str, Path] = field(default_factory=dict)
+    state_root: Path | None = None
 
     @property
     def state_dir(self) -> Path:
-        return self.root / STATE_DIR
+        return self.state_root or self.root / STATE_DIR
+
+    def for_repo(self, repo_root: Path) -> "Config":
+        """Same providers and ledger, but worktrees are created from another repository."""
+        return replace(self, root=Path(repo_root), state_root=self.state_dir)
 
     @property
     def db_path(self) -> Path:
@@ -99,6 +105,7 @@ class Config:
             routing={k: list(v) for k, v in data.get("routing", {}).items()},
             always_gates=list(gates.get("always", [])),
             secret_scan=bool(gates.get("secret_scan", True)),
+            repos={name: (root / r["path"]).resolve() for name, r in data.get("repos", {}).items()},
         )
 
     @classmethod

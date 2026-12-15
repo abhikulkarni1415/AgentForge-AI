@@ -1,10 +1,11 @@
-"""agentforge command line: enable, disable, run, resume, status, usage, bench, handoff, doctor."""
+"""agentforge command line: enable, disable, run, resume, status, bench, handoff, doctor, workspace."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from .adapters import RunRequest, build_adapters
 from .config import DEFAULT_TOML, STATE_DIR, Config
 from .handoff import install_block, remove_block
 from .ledger import Ledger
+from .multirepo import MultiSpec, WorkspaceRunner
 from .runner import Runner
 from .spec import SpecError, TaskSpec
 from .workspace import GitError, git
@@ -132,12 +134,18 @@ def _print_outcome(led, out) -> None:
 def cmd_status(args) -> int:
     root = _root(args)
     cfg, led = _open(root)
-    rows = [led.task(args.task_id)] if args.task_id else led.tasks()
+    return _print_status(led, args.task_id)
+
+
+def _print_status(led, task_id) -> int:
+    rows = [led.task(task_id)] if task_id else led.tasks()
+    if task_id:
+        rows += [r for r in led.tasks() if r["id"].startswith(f"{task_id}--")]
     for r in filter(None, rows):
         u = led.task_usage(r["id"])
         tokens = f"in {_fmt(u.input_tokens):>10} out {_fmt(u.output_tokens):>9}"
         print(f"{r['id']:<32} {r['status']:<18} {tokens}  {r['branch'] or ''}")
-        if args.task_id:
+        if task_id:
             for s in led.steps(r["id"]):
                 head = f"  {s['name']:<8} #{s['attempt']} {s['status']:<11} {s['provider'] or '':<10}"
                 print(f"{head} {(s['detail'] or '')[:90]}")
@@ -201,6 +209,132 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- multi-repo workspace
+def _ws_root(args) -> Path:
+    return Path(args.project or os.getcwd()).resolve()
+
+
+def _ws_open(args):
+    root = _ws_root(args)
+    _guard(root)
+    cfg, led = _open(root)
+    if not cfg.repos:
+        sys.exit(f"{root} is not a multi-repo workspace. Run `agentforge workspace init <repo> <repo> ...` first.")
+    return cfg, led
+
+
+def _repo_name(path: Path) -> str:
+    name = re.sub(r"[^a-z0-9-]+", "-", path.name.lower()).strip("-")[:21]
+    return name or "repo"
+
+
+def _add_repos(root: Path, paths: list[str], names: list[str] | None) -> list[tuple[str, Path]]:
+    cfg_path = root / STATE_DIR / "config.toml"
+    existing = Config.load(root).repos
+    added = []
+    for i, raw in enumerate(paths):
+        path = (root / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
+        try:
+            top = Path(git(path, "rev-parse", "--show-toplevel")).resolve()
+        except (GitError, OSError):
+            sys.exit(f"error: {path} is not a git repository")
+        name = names[i] if names and i < len(names) else _repo_name(top)
+        if not re.match(r"^[a-z0-9][a-z0-9-]{0,20}$", name):
+            sys.exit(f"error: repo name '{name}' must be 1-21 chars of lowercase letters, digits and hyphens")
+        if name in existing or name in dict(added):
+            sys.exit(f"error: a repository named '{name}' is already in this workspace")
+        added.append((name, top))
+    with cfg_path.open("a") as fh:
+        for name, top in added:
+            fh.write(f"\n[repos.{name}]\npath = '{top.as_posix()}'\n")
+    return added
+
+
+def cmd_ws_init(args) -> int:
+    root = _ws_root(args)
+    state_dir = root / STATE_DIR
+    state_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = state_dir / "config.toml"
+    if not cfg_path.exists():
+        cfg_path.write_text(DEFAULT_TOML)
+    try:  # if the workspace folder is itself a git repository, keep the state out of it
+        top = Path(git(root, "rev-parse", "--show-toplevel")).resolve()
+        if top == root:
+            exclude = Path(git(root, "rev-parse", "--git-path", "info/exclude"))
+            exclude = exclude if exclude.is_absolute() else root / exclude
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            text = exclude.read_text() if exclude.exists() else ""
+            if f"/{STATE_DIR}/" not in text.splitlines():
+                exclude.write_text(text + ("" if not text or text.endswith("\n") else "\n") + f"/{STATE_DIR}/\n")
+    except GitError:
+        pass
+    added = _add_repos(root, args.repos, args.name)
+    Ledger(Config.load(root).db_path).close()
+    print(f"Multi-repo workspace ready in {root}")
+    for name, top in added:
+        print(f"  {name:<21} {top}")
+    print("Nothing inside the repositories was changed. Worktrees will be created under .agentforge/worktrees/.")
+    return 0
+
+
+def cmd_ws_add(args) -> int:
+    root = _ws_root(args)
+    _guard(root)
+    for name, top in _add_repos(root, args.repos, args.name):
+        print(f"added {name}: {top}")
+    return 0
+
+
+def cmd_ws_list(args) -> int:
+    cfg, _ = _ws_open(args)
+    for name, path in cfg.repos.items():
+        print(f"{name:<21} {path}  ({'ok' if (path / '.git').exists() else 'MISSING'})")
+    return 0
+
+
+def cmd_ws_run(args) -> int:
+    cfg, led = _ws_open(args)
+    try:
+        spec = MultiSpec.load(args.task)
+    except (SpecError, OSError, ValueError) as exc:
+        sys.exit(f"invalid task file: {exc}")
+    if args.tag:
+        spec.tags = sorted(set(spec.tags) | set(args.tag))
+    try:
+        out = WorkspaceRunner(cfg, led, build_adapters(cfg)).run(spec)
+    except SpecError as exc:
+        sys.exit(f"error: {exc}")
+    _print_ws_outcome(led, spec.id, out)
+    return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+def cmd_ws_resume(args) -> int:
+    cfg, led = _ws_open(args)
+    out = WorkspaceRunner(cfg, led, build_adapters(cfg)).resume(args.task_id)
+    _print_ws_outcome(led, args.task_id, out)
+    return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+def cmd_ws_status(args) -> int:
+    cfg, led = _ws_open(args)
+    return _print_status(led, args.task_id)
+
+
+def _print_ws_outcome(led, task_id, out) -> None:
+    print(f"{out.task_id}: {out.status}. {out.detail}")
+    total, unknown = None, 0
+    for r in led.tasks():
+        if r["id"] == task_id or r["id"].startswith(f"{task_id}--"):
+            u = led.task_usage(r["id"])
+            total = u if total is None else total + u
+            unknown += led.unmeasured_runs(r["id"])
+            print(f"  {r['id']:<40} {r['status']:<18} {r['branch'] or ''}")
+    if total is not None:
+        print(f"  tokens in {_fmt(total.input_tokens)}, out {_fmt(total.output_tokens)} (all repositories)")
+    if unknown:
+        print(f"  warning: {unknown} run(s) reported no usage; they are recorded as unknown, not zero")
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="agentforge", description="AgentForge Kernel")
     p.add_argument("--version", action="version", version=__version__)
@@ -231,6 +365,27 @@ def main(argv=None) -> int:
     d = sub.add_parser("doctor", help="check provider CLIs and sign-in")
     d.add_argument("--live", action="store_true", help="send one tiny prompt per provider (uses quota)")
     d.set_defaults(fn=cmd_doctor)
+    w = sub.add_parser("workspace", help="multi-repo workspace: one change across several repositories")
+    wsub = w.add_subparsers(dest="wcmd", required=True)
+    wi = wsub.add_parser("init", help="make this folder a workspace for the given repositories")
+    wi.add_argument("repos", nargs="+", help="paths to git repositories")
+    wi.add_argument("--name", action="append", help="short name per repository, in the same order")
+    wi.set_defaults(fn=cmd_ws_init)
+    wa = wsub.add_parser("add", help="add repositories to this workspace")
+    wa.add_argument("repos", nargs="+")
+    wa.add_argument("--name", action="append")
+    wa.set_defaults(fn=cmd_ws_add)
+    wsub.add_parser("list", help="list the workspace repositories").set_defaults(fn=cmd_ws_list)
+    wr = wsub.add_parser("run", help="run a multi-repo task file (TOML)")
+    wr.add_argument("task")
+    wr.add_argument("--tag", action="append")
+    wr.set_defaults(fn=cmd_ws_run)
+    wrs = wsub.add_parser("resume", help="resume a paused multi-repo task")
+    wrs.add_argument("task_id")
+    wrs.set_defaults(fn=cmd_ws_resume)
+    wst = wsub.add_parser("status", help="list tasks, or show one multi-repo task and its parts")
+    wst.add_argument("task_id", nargs="?")
+    wst.set_defaults(fn=cmd_ws_status)
     args = p.parse_args(argv)
     return args.fn(args)
 

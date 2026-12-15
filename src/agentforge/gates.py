@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -32,10 +33,13 @@ class GateResult:
         return self.exit_code == 0
 
 
-def run_command(name: str, command: str, cwd, timeout_s: int = 900) -> GateResult:
+def run_command(name: str, command: str, cwd, timeout_s: int = 900, env: dict | None = None) -> GateResult:
     start = time.monotonic()
+    full_env = {**os.environ, **env} if env else None
     try:
-        proc = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
+        proc = subprocess.run(
+            command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout_s, env=full_env
+        )
         code, out = proc.returncode, (proc.stdout + proc.stderr)
     except subprocess.TimeoutExpired:
         code, out = 124, f"gate timed out after {timeout_s}s"

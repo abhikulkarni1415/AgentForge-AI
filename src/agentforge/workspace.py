@@ -19,11 +19,11 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
 
 
 class Workspace:
-    def __init__(self, repo_root: Path, task_id: str, state_dir: Path):
+    def __init__(self, repo_root: Path, task_id: str, state_dir: Path, branch: str | None = None):
         self.repo = Path(repo_root)
         self.task_id = task_id
         self.path = state_dir / "worktrees" / task_id
-        self.branch = f"agentforge/{task_id}"
+        self.branch = branch or f"agentforge/{task_id}"
 
     def create(self, base: str | None = None) -> str:
         base_commit = git(self.repo, "rev-parse", base or "HEAD")

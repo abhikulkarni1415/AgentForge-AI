@@ -57,10 +57,26 @@ class Runner:
                 self.ledger.finish_step(s["id"], "interrupted")
         return self._drive(TaskSpec.from_dict(json.loads(row["spec"])))
 
+    def revise(self, task_id: str, feedback: str) -> Outcome:
+        """Give a finished coding task one more attempt with outside feedback (e.g. a cross-repo review)."""
+        from .spec import TaskSpec
+
+        row = self.ledger.task(task_id)
+        spec = TaskSpec.from_dict(json.loads(row["spec"]))
+        used = sum(1 for s in self.ledger.steps(task_id) if s["name"] == "author" and s["status"] in ("done", "failed"))
+        spec.max_attempts = min(5, used + 1)
+        sid = self.ledger.start_step(task_id, "external", used, None)
+        self.ledger.finish_step(sid, "failed", detail=feedback[:8000])
+        self.ledger.update_task(task_id, status="running", spec=spec.to_json())
+        if used >= 5:
+            self.ledger.update_task(task_id, status="failed")
+            return Outcome(task_id, "failed", "attempt limit of 5 reached")
+        return self._drive(spec)
+
     # ---------------------------------------------------------------- main loop
     def _drive(self, spec) -> Outcome:
         led, tid = self.ledger, spec.id
-        ws = Workspace(self.config.root, tid, self.config.state_dir)
+        ws = Workspace(self.config.root, tid, self.config.state_dir, branch=spec.branch)
         row = led.task(tid)
         base = row["base_commit"] or ws.create()
         if not ws.exists():
@@ -79,7 +95,7 @@ class Runner:
             (
                 s["detail"]
                 for s in reversed(steps)
-                if s["name"] in ("gates", "review", "author") and s["status"] == "failed" and s["detail"]
+                if s["name"] in ("gates", "review", "author", "external") and s["status"] == "failed" and s["detail"]
             ),
             "",
         )

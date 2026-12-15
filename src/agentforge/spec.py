@@ -34,6 +34,7 @@ class TaskSpec:
     allow_paid: bool = False
     require_review: bool = True
     tags: list[str] = field(default_factory=list)
+    branch: str | None = None
     idempotency_key: str = ""
 
     def __post_init__(self) -> None:

@@ -62,6 +62,53 @@ max_attempts = 2
 Defaults follow the approved plan: Claude for coding, Codex for review, Antigravity for research, FreeLLMAPI
 (off by default) for summaries. Sign in to each CLI yourself; the Kernel never reads or stores credentials.
 
+## Multi-repo workspace
+
+Use this when one change spans several repositories (for example an API, a web client and a shared library).
+
+```bash
+mkdir my-workspace && cd my-workspace
+python -m agentforge workspace init ../api ../web ../shared   # or paths inside this folder
+python -m agentforge workspace list
+python -m agentforge workspace run change.toml
+python -m agentforge workspace status api-v2
+python -m agentforge workspace resume api-v2                 # after a quota or sign-in pause
+```
+
+The workspace folder does not need to be a git repository. `init` writes `.agentforge/config.toml` in it with a
+`[repos.<name>]` entry per repository and changes nothing inside the repositories. Use `--name` to pick short names.
+
+```toml
+[task]
+id = "api-v2"
+objective = "Move the API to version 2 and update the web client to match."
+integration = ["python check_contract.py"]   # runs from the workspace folder, after every repo passes
+
+[[task.repos]]
+name = "api"
+objective = "Bump the API to version 2."
+scope = ["src/**", "tests/**"]
+acceptance = ["pytest -q"]
+
+[[task.repos]]
+name = "web"
+objective = "Use API version 2 in the client."
+acceptance = ["npm test"]
+```
+
+How it runs:
+
+1. Repositories run in the listed order. Each one gets an ordinary task (`api-v2--api`, `api-v2--web`) with its own
+   worktree, checkpoints and gates, and all of them use the same branch name, `agentforge/api-v2`.
+2. Later repositories see the handoffs of earlier ones, so the web part knows what the API part changed.
+3. Integration commands run once every repository passes. Each worktree path is in an environment variable:
+   `AGENTFORGE_API_DIR`, `AGENTFORGE_WEB_DIR`, and so on.
+4. One independent reviewer reads the combined diff of all repositories, read-only.
+5. Integration failures go back to every repository; review issues go only to the repositories they name. Rounds are
+   bounded by `max_rounds` (default 2).
+6. If a repository pauses (quota, sign-in, timeout) the whole task pauses; `resume` skips repositories that are done.
+7. Nothing is merged. Each repository ends with branch `agentforge/<id>` awaiting your review and merge.
+
 ## Development
 
 ```bash

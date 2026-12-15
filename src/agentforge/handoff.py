@@ -10,7 +10,7 @@ INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 
 MANAGED_BLOCK = """## AgentForge Kernel
 This project uses the AgentForge Kernel. Before re-analysing an area, read the latest handoff for it:
-`agentforge handoff search "<topic>"`. Run `agentforge gates` before declaring a change done.
+`agentforge handoff search "<topic>"`. Run the acceptance commands before declaring a change done.
 Never commit secrets. Never merge to the main branch yourself."""
 
 
