@@ -42,6 +42,7 @@ coding = ["claude"]
 review = ["codex", "claude"]
 research = ["agy", "claude"]
 summaries = ["freellmapi", "agy"]
+plan = ["claude", "codex"]
 
 [gates]
 # Commands every task runs after each attempt, in addition to its own acceptance commands.

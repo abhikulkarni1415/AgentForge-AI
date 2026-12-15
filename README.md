@@ -109,6 +109,39 @@ How it runs:
 6. If a repository pauses (quota, sign-in, timeout) the whole task pauses; `resume` skips repositories that are done.
 7. Nothing is merged. Each repository ends with branch `agentforge/<id>` awaiting your review and merge.
 
+## Four ways to use it
+
+| Way | Where you work | Start with |
+| --- | --- | --- |
+| 1. CLI, one repository | terminal | `python -m agentforge enable`, then `run task.toml` |
+| 2. CLI, multi-repo workspace | terminal | `workspace init ...`, then `workspace ask "..."` or `workspace run plan.toml` |
+| 3. MCP server | the Claude Code or Codex chat in VS Code | `python -m agentforge mcp config --write` |
+| 4. VS Code extension | status bar, Explorer view, command palette | see `vscode-extension/README.md` |
+
+All four use the same Kernel, ledger and safety rules. Switching a project off leaves Claude Code and Codex unchanged.
+
+### Plan from one request (`workspace ask`)
+
+```bash
+python -m agentforge workspace ask "Add OTP to login in the API and the web app"
+```
+
+One read-only model call (routing role `plan`) reads a short summary of every repository and writes
+`.agentforge/plans/<id>.toml`: which repositories change, what each part is, and which commands prove it.
+Repositories that need no change are left out. Nothing runs until you run that file (or pass `--yes`).
+
+### MCP server
+
+`python -m agentforge mcp serve` speaks MCP over stdio. It supports protocol 2026-07-28 (`server/discover`,
+per-request `_meta`) and the older `initialize` handshake (2025-11-25 back to 2024-11-05).
+`python -m agentforge mcp config` prints the settings for Claude Code (`.mcp.json`) and Codex
+(`~/.codex/config.toml`); `--write` writes `.mcp.json` in the current folder.
+
+Tools: `agentforge_repos`, `agentforge_status`, `agentforge_handoff_search`, `agentforge_plan`, `agentforge_run`,
+`agentforge_resume`, `agentforge_log`. Runs start in the background and return at once; poll status and log.
+The server tells the calling agent to show a plan to you before running it, and your MCP client still asks you
+to approve each tool call unless you allowed it.
+
 ## Development
 
 ```bash
