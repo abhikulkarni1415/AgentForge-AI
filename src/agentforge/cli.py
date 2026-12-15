@@ -397,7 +397,7 @@ def cmd_chat(args) -> int:
 
 
 def cmd_providers(args) -> int:
-    from .console import ConsoleError, add_provider, provider_rows, set_enabled
+    from .console import ConsoleError, add_provider, provider_rows, set_enabled, set_endpoint
 
     root = _ws_root(args)
     action = args.action or "list"
@@ -409,6 +409,12 @@ def cmd_providers(args) -> int:
         if action == "add":
             add_provider(root, args.name, args.base_url, args.model, args.key_env, args.role)
             print(f"added provider {args.name}; put its key in the environment variable {args.key_env}")
+            return 0
+        if action == "set":
+            if not (args.base_url or args.model_given):
+                sys.exit("error: `providers set` needs --base-url and/or --model")
+            set_endpoint(root, args.name, args.base_url, args.model if args.model_given else None)
+            print(f"updated {args.name}")
             return 0
         if action in ("enable", "disable"):
             set_enabled(root, args.name, action == "enable")
@@ -581,10 +587,10 @@ def main(argv=None) -> int:
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_chat)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
-    pv.add_argument("action", nargs="?", choices=["list", "add", "enable", "disable", "test"])
+    pv.add_argument("action", nargs="?", choices=["list", "add", "set", "enable", "disable", "test"])
     pv.add_argument("name", nargs="?")
     pv.add_argument("--base-url")
-    pv.add_argument("--model", default="auto")
+    pv.add_argument("--model", default=None)
     pv.add_argument("--key-env")
     pv.add_argument("--role", default="summaries")
     pv.add_argument("--json", action="store_true")
@@ -599,6 +605,9 @@ def main(argv=None) -> int:
     mc.add_argument("--write", action="store_true", help="also write .mcp.json in this folder for Claude Code")
     mc.set_defaults(fn=cmd_mcp_config)
     args = p.parse_args(argv)
+    if getattr(args, "cmd", None) == "providers":
+        args.model_given = args.model is not None
+        args.model = args.model or "auto"
     return args.fn(args)
 
 

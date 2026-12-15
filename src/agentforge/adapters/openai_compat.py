@@ -48,7 +48,12 @@ class OpenAICompatAdapter(Adapter):
             kind = "quota" if exc.code == 429 else "auth" if exc.code in (401, 403) else classify(text)
             return RunResult(False, error=f"HTTP {exc.code}: {text}", error_kind=kind)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            return RunResult(False, error=f"endpoint unreachable: {exc}", error_kind="failed")
+            return RunResult(
+                False,
+                error=f"endpoint unreachable at {base}: {exc}. Is the server running there? "
+                "Change the address with `agentforge providers set <name> --base-url ...`.",
+                error_kind="failed",
+            )
         return self.parse_body(raw, routed)
 
     def parse_body(self, raw: str, routed: str | None = None) -> RunResult:

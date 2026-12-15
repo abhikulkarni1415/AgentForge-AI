@@ -99,7 +99,8 @@ def add_provider(root: Path, name: str, base_url: str, model: str, key_env: str,
     path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
 
 
-def set_enabled(root: Path, name: str, enabled: bool) -> None:
+def _set_value(root: Path, name: str, key: str, value: str) -> None:
+    """Set `key = value` (value already in TOML form) inside [providers.<name>], keeping everything else."""
     path = _config_path(root)
     lines = path.read_text(encoding="utf-8").splitlines()
     header = re.compile(rf"^\s*\[providers\.{re.escape(name)}\]\s*$")
@@ -107,14 +108,36 @@ def set_enabled(root: Path, name: str, enabled: bool) -> None:
     if start is None:
         raise ConsoleError(f"no provider named '{name}'")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
-    value = f"enabled = {'true' if enabled else 'false'}"
+    entry = f"{key} = {value}"
     for i in range(start + 1, end):
-        if re.match(r"^\s*enabled\s*=", lines[i]):
-            lines[i] = value
+        if re.match(rf"^\s*{re.escape(key)}\s*=", lines[i]):
+            lines[i] = entry
             break
     else:
-        lines.insert(start + 1, value)
+        lines.insert(start + 1, entry)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def set_enabled(root: Path, name: str, enabled: bool) -> None:
+    _set_value(root, name, "enabled", "true" if enabled else "false")
+
+
+def set_endpoint(root: Path, name: str, base_url: str | None = None, model: str | None = None) -> None:
+    """Change where an HTTP provider lives (for example FreeLLMAPI on another machine in the LAN)."""
+    import tomllib
+
+    providers = tomllib.loads(_config_path(root).read_text(encoding="utf-8")).get("providers", {})
+    if name not in providers:
+        raise ConsoleError(f"no provider named '{name}'")
+    if "api_key_env" not in providers[name]:
+        raise ConsoleError(f"'{name}' signs in through its own CLI; it has no URL to change")
+    if base_url is not None:
+        base_url = base_url.strip().rstrip("/")
+        if not re.match(r"^https?://[^\s/]+", base_url):
+            raise ConsoleError("base URL must look like http://192.168.1.50:3001/v1")
+        _set_value(root, name, "base_url", _toml_str(base_url))
+    if model is not None and model.strip():
+        _set_value(root, name, "model", _toml_str(model.strip()))
 
 
 # ---------------------------------------------------------------- usage
@@ -211,4 +234,13 @@ def chat(
     }
 
 
-__all__ = ["BUILTIN", "ConsoleError", "add_provider", "chat", "provider_rows", "set_enabled", "usage_summary"]
+__all__ = [
+    "BUILTIN",
+    "ConsoleError",
+    "add_provider",
+    "chat",
+    "provider_rows",
+    "set_enabled",
+    "set_endpoint",
+    "usage_summary",
+]

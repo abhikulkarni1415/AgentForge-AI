@@ -95,6 +95,8 @@ class ChatViewProvider {
           return this._setKey(msg.env);
         case "addProvider":
           return this._addProvider();
+        case "editEndpoint":
+          return this._editEndpoint(msg.name, msg.base_url, msg.model);
         case "connect":
           return this._connect(msg.name, msg.type2, msg.installed);
         case "openFile":
@@ -159,6 +161,24 @@ class ChatViewProvider {
     if (res.code !== 0) return vscode.window.showErrorMessage(res.out.trim() || "Could not add the provider.");
     await this._setKey(keyEnv);
     this.controller.refreshProviders();
+  }
+
+  async _editEndpoint(name, baseUrl, model) {
+    const url = await vscode.window.showInputBox({
+      prompt: `Base URL for ${name}. For a server on another computer in your network use its IP, e.g. http://192.168.1.50:3001/v1`,
+      value: baseUrl || "http://localhost:3001/v1",
+      ignoreFocusOut: true,
+      validateInput: (v) => (/^https?:\/\/\S+/.test(v.trim()) ? null : "Must start with http:// or https://"),
+    });
+    if (!url) return;
+    const newModel = await vscode.window.showInputBox({ prompt: `Model for ${name}`, value: model || "auto" });
+    if (newModel === undefined) return;
+    const res = await this._host()
+      .run(["providers", "set", name, "--base-url", url.trim(), "--model", newModel.trim() || "auto"]).done;
+    if (res.code !== 0) return vscode.window.showErrorMessage(res.out.trim() || "Could not save the URL.");
+    await this.controller.refreshProviders();
+    const pick = await vscode.window.showInformationMessage(`${name} now uses ${url.trim()}.`, "Test now");
+    if (pick) this.controller.testProvider(name);
   }
 
   // Sign in through the provider's own official CLI in a terminal the user can see.

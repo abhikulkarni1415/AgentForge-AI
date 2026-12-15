@@ -82,3 +82,21 @@ def test_cli_json_commands(repo, capsys, monkeypatch):
     assert out["ok"] is False and "unknown provider" in out["error"]
     with pytest.raises(SystemExit):
         main(["-C", str(repo), "providers", "enable"])
+
+
+def test_set_endpoint_for_lan_freellmapi(repo, capsys):
+    from agentforge.console import set_endpoint
+
+    make_config(repo)
+    assert main(["-C", str(repo), "providers", "set", "freellmapi", "--base-url", "http://192.168.1.50:3001/v1/"]) == 0
+    cfg = Config.load(repo)
+    assert cfg.providers["freellmapi"].extra["base_url"] == "http://192.168.1.50:3001/v1"
+    assert cfg.providers["freellmapi"].extra["model"] == "auto"  # untouched without --model
+    set_endpoint(repo, "freellmapi", model="gpt-x")
+    assert Config.load(repo).providers["freellmapi"].extra["model"] == "gpt-x"
+    with pytest.raises(ConsoleError):
+        set_endpoint(repo, "freellmapi", base_url="192.168.1.50:3001")
+    with pytest.raises(ConsoleError):
+        set_endpoint(repo, "claude", base_url="http://x/v1")
+    with pytest.raises(SystemExit):
+        main(["-C", str(repo), "providers", "set", "freellmapi"])
