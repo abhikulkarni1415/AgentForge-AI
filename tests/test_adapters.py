@@ -104,15 +104,10 @@ def test_codex_parse_and_sandbox(tmp_path):
 
 def test_cli_output_is_decoded_as_utf8_whatever_the_locale(tmp_path, monkeypatch):
     """Windows decodes with its ANSI code page by default; a stray byte must not crash the parse (B1)."""
-    import stat
+    from conftest import stub_cli
 
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    stub = bindir / "codex"
-    good = CODEX_OK.replace("'", "")
-    stub.write_text("#!/bin/sh\nprintf 'caf\\303\\251 \\377\\n'\ncat <<'EOF'\n" + good + "\nEOF\n")
-    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    body = f"import sys\nsys.stdout.buffer.write(b'caf\\xc3\\xa9 \\xff\\n' + {CODEX_OK!r}.encode() + b'\\n')\n"
+    stub_cli(monkeypatch, tmp_path / "bin", "codex", body)
     seen = {}
     real_run = __import__("subprocess").run
 
@@ -155,14 +150,10 @@ def test_openai_compat_parse():
 
 def test_subprocess_path_with_stub_cli(tmp_path, monkeypatch):
     """Runs the real subprocess code path against a stub `claude` that prints documented JSON."""
-    import stat
+    from conftest import stub_cli
 
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    stub = bindir / "claude"
-    stub.write_text("#!/bin/sh\necho 'x' > touched.txt\necho '" + CLAUDE_OK.replace("'", "") + "'\n")
-    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}:{__import__('os').environ['PATH']}")
+    body = f"import pathlib\npathlib.Path('touched.txt').write_text('x')\nprint({CLAUDE_OK!r})\n"
+    stub_cli(monkeypatch, tmp_path / "bin", "claude", body)
     work = tmp_path / "w"
     work.mkdir()
     res = ClaudeAdapter().run(RunRequest("do it", work))

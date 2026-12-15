@@ -1,13 +1,11 @@
 """Faster chat: streaming from each provider type, chat speed settings and the `chat --stream` protocol."""
 
 import json
-import os
-import stat
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
-from conftest import make_config
+from conftest import make_config, stub_cli
 
 from agentforge.adapters import ClaudeAdapter, CodexAdapter, RunRequest
 from agentforge.adapters.openai_compat import OpenAICompatAdapter
@@ -52,20 +50,21 @@ CLAUDE_STREAM = [
 ]
 
 
-def _stub(bindir, name, lines, delay="0"):
-    """A stub CLI that records its arguments and prints the given lines, optionally slowly."""
-    bindir.mkdir(exist_ok=True)
-    body = "".join(f"echo '{json.dumps(line)}'\nsleep {delay}\n" for line in lines)
-    path = bindir / name
-    path.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{bindir}/{name}.args"\n{body}')
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return path
+def _stub(monkeypatch, bindir, name, lines, delay=0):
+    """A stub CLI, first on PATH, that records its arguments and prints the given lines, optionally slowly."""
+    body = (
+        "import json, pathlib, sys, time\n"
+        f"pathlib.Path({str(bindir / (name + '.args'))!r}).write_text(chr(10).join(sys.argv[1:]))\n"
+        f"for line in {[json.dumps(x) for x in lines]!r}:\n"
+        f"    print(line, flush=True)\n"
+        f"    time.sleep({delay})\n"
+    )
+    return stub_cli(monkeypatch, bindir, name, body)
 
 
 def test_claude_streams_text_and_tools(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
-    _stub(bindir, "claude", CLAUDE_STREAM)
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    _stub(monkeypatch, bindir, "claude", CLAUDE_STREAM)
     events = []
     req = RunRequest("why?", tmp_path, read_only=True, max_turns=8, model="sonnet", fast_start=True)
     req.on_event = events.append
@@ -92,8 +91,7 @@ def test_claude_without_streaming_is_unchanged(tmp_path):
 
 def test_streaming_timeout_stops_the_cli(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
-    _stub(bindir, "claude", CLAUDE_STREAM[:2], delay="5")
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    _stub(monkeypatch, bindir, "claude", CLAUDE_STREAM[:2], delay=5)
     req = RunRequest("x", tmp_path, timeout_s=1, on_event=lambda e: None)
     res = ClaudeAdapter().run(req)
     assert not res.ok and res.error_kind == "timeout"
@@ -176,8 +174,7 @@ def test_chat_speed_defaults_and_overrides(repo):
 def test_cli_chat_stream_protocol(repo, tmp_path, monkeypatch, capsys):
     make_config(repo)
     bindir = tmp_path / "bin"
-    _stub(bindir, "claude", CLAUDE_STREAM)
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    _stub(monkeypatch, bindir, "claude", CLAUDE_STREAM)
     assert main(["-C", str(repo), "chat", "why", "--provider", "claude", "--session", "s", "--stream"]) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert events[0] == {"type": "start", "provider": "claude", "model": "sonnet"}

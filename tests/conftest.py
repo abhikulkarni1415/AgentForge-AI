@@ -1,3 +1,5 @@
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -41,3 +43,26 @@ def make_config(root, extra_toml=""):
     (root / ".agentforge" / "config.toml").write_text(text)
     cfg = Config.load(root)
     return cfg, Ledger(cfg.db_path)
+
+
+def stub_cli(monkeypatch, bindir, name, body):
+    """Put a stub `name` CLI first on PATH; `body` is Python source run with the stub's argv.
+
+    Works on POSIX (a sh wrapper) and on Windows (a .cmd wrapper, like the npm shims of the real CLIs).
+    Fails the test if `name` would still resolve to anything outside `bindir`, so a test can never
+    reach a real provider CLI (B4: a ':'-joined PATH on Windows used to do exactly that).
+    """
+    bindir.mkdir(parents=True, exist_ok=True)
+    script = bindir / f"{name}_stub.py"
+    script.write_text(body, encoding="utf-8")
+    if os.name == "nt":
+        (bindir / f"{name}.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        wrapper = bindir / name
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    found = shutil.which(name)
+    if not found or os.path.dirname(os.path.abspath(found)) != os.path.abspath(bindir):
+        pytest.fail(f"stub {name!r} does not shadow the real CLI (resolved to {found!r})")
+    return script
