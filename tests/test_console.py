@@ -98,5 +98,11 @@ def test_set_endpoint_for_lan_freellmapi(repo, capsys):
         set_endpoint(repo, "freellmapi", base_url="192.168.1.50:3001")
     with pytest.raises(ConsoleError):
         set_endpoint(repo, "claude", base_url="http://x/v1")
+    set_endpoint(repo, "freellmapi", base_url="http://192.168.1.50:3001")  # dashboard address: /v1 is added
+    assert Config.load(repo).providers["freellmapi"].extra["base_url"] == "http://192.168.1.50:3001/v1"
+    set_endpoint(repo, "claude", model="sonnet")  # CLI providers can pin a model
+    assert Config.load(repo).providers["claude"].extra["model"] == "sonnet"
+    set_endpoint(repo, "claude", model="default")
+    assert "model" not in Config.load(repo).providers["claude"].extra
     with pytest.raises(SystemExit):
         main(["-C", str(repo), "providers", "set", "freellmapi"])

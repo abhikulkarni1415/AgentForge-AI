@@ -95,6 +95,8 @@ class ChatViewProvider {
           return this._setKey(msg.env);
         case "addProvider":
           return this._addProvider();
+        case "editModel":
+          return this._editModel(msg.name, msg.model);
         case "editEndpoint":
           return this._editEndpoint(msg.name, msg.base_url, msg.model);
         case "connect":
@@ -161,6 +163,23 @@ class ChatViewProvider {
     if (res.code !== 0) return vscode.window.showErrorMessage(res.out.trim() || "Could not add the provider.");
     await this._setKey(keyEnv);
     this.controller.refreshProviders();
+  }
+
+  async _editModel(name, model) {
+    const value = await vscode.window.showInputBox({
+      prompt: `Model for ${name} (for Claude: sonnet, opus or haiku). Leave empty to use the CLI's own default.`,
+      value: model || "",
+      ignoreFocusOut: true,
+    });
+    if (value === undefined) return;
+    const res = await this._host().run(["providers", "set", name, "--model", value.trim() || "default"]).done;
+    if (res.code !== 0) return vscode.window.showErrorMessage(res.out.trim() || "Could not save the model.");
+    await this.controller.refreshProviders();
+    const pick = await vscode.window.showInformationMessage(
+      value.trim() ? `${name} will use model ${value.trim()}.` : `${name} will use its default model.`,
+      "Test now",
+    );
+    if (pick) this.controller.testProvider(name);
   }
 
   async _editEndpoint(name, baseUrl, model) {

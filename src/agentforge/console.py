@@ -86,8 +86,7 @@ def add_provider(root: Path, name: str, base_url: str, model: str, key_env: str,
         raise ConsoleError("name must start with a letter and use lowercase letters, digits and hyphens")
     if name in tomllib.loads(path.read_text(encoding="utf-8")).get("providers", {}):
         raise ConsoleError(f"provider '{name}' already exists")
-    if not re.match(r"^https?://", base_url or ""):
-        raise ConsoleError("base URL must start with http:// or https://")
+    base_url = normalize_base_url(base_url)
     if not re.match(r"^[A-Z_][A-Z0-9_]*$", key_env or ""):
         raise ConsoleError("key variable must look like MY_PROVIDER_KEY")
     block = (
@@ -129,15 +128,51 @@ def set_endpoint(root: Path, name: str, base_url: str | None = None, model: str 
     providers = tomllib.loads(_config_path(root).read_text(encoding="utf-8")).get("providers", {})
     if name not in providers:
         raise ConsoleError(f"no provider named '{name}'")
-    if "api_key_env" not in providers[name]:
-        raise ConsoleError(f"'{name}' signs in through its own CLI; it has no URL to change")
     if base_url is not None:
-        base_url = base_url.strip().rstrip("/")
-        if not re.match(r"^https?://[^\s/]+", base_url):
-            raise ConsoleError("base URL must look like http://192.168.1.50:3001/v1")
-        _set_value(root, name, "base_url", _toml_str(base_url))
-    if model is not None and model.strip():
-        _set_value(root, name, "model", _toml_str(model.strip()))
+        if "api_key_env" not in providers[name]:
+            raise ConsoleError(f"'{name}' signs in through its own CLI; it has no URL to change")
+        _set_value(root, name, "base_url", _toml_str(normalize_base_url(base_url)))
+    if model is not None:
+        model = model.strip()
+        if model in ("", "default") and "api_key_env" not in providers[name]:
+            _remove_value(root, name, "model")  # let the CLI use its own default model
+        elif model:
+            _set_value(root, name, "model", _toml_str(model))
+
+
+def normalize_base_url(url: str) -> str:
+    """Accept http://host:port and add /v1, the path every OpenAI-compatible server uses (FreeLLMAPI serves its
+    dashboard at / and the API at /v1)."""
+    url = (url or "").strip().rstrip("/")
+    m = re.match(r"^(https?://[^\s/]+)(/\S*)?$", url)
+    if not m:
+        raise ConsoleError("base URL must look like http://192.168.1.50:3001/v1")
+    return url if m.group(2) else url + "/v1"
+
+
+def _remove_value(root: Path, name: str, key: str) -> None:
+    path = _config_path(root)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = re.compile(rf"^\s*\[providers\.{re.escape(name)}\]\s*$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        return
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    lines = [ln for i, ln in enumerate(lines) if not (start < i < end and re.match(rf"^\s*{re.escape(key)}\s*=", ln))]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def hint(provider: str, error: str | None) -> str | None:
+    """Add the fix to errors people commonly hit, without hiding the original message."""
+    if not error:
+        return error
+    if "selected model" in error or "--model" in error:
+        return (
+            f"{error}\nFix: pin a model for {provider} (Providers → {provider} → Model, or "
+            f"`agentforge providers set {provider} --model sonnet`), or update the CLI (`claude update`). The VS Code "
+            "extension can offer models, such as auto, that an older CLI on your PATH does not know."
+        )
+    return error
 
 
 # ---------------------------------------------------------------- usage
@@ -222,7 +257,7 @@ def chat(
         "provider": provider,
         "session_id": res.session_id,
         "model": res.model,
-        "error": res.error,
+        "error": hint(provider, res.error),
         "error_kind": res.error_kind,
         "usage": {
             "input_tokens": u.input_tokens,

@@ -212,6 +212,7 @@
     if (p.kind === "http") add(p.key_set ? "Change key" : "Set key", { type: "setKey", name: p.name, env: p.api_key_env }, p.key_set ? "secondary" : "primary");
     if (p.kind === "http") add("Edit URL / model", { type: "editEndpoint", name: p.name, base_url: p.base_url, model: p.model });
     else if (p.login_command) add(p.installed ? "Sign in" : "How to install", { type: "connect", name: p.name, type2: p.type, installed: p.installed }, p.installed ? "secondary" : "primary");
+    if (p.kind === "cli") add("Model" + (p.model ? `: ${p.model}` : ""), { type: "editModel", name: p.name, model: p.model });
     const t = add("Test", { type: "testProvider", name: p.name });
     t.dataset.provider = p.name;
     return div;

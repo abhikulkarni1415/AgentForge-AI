@@ -41,8 +41,13 @@ icon in the left activity bar → Open AgentForge Chat.
     missing, **How to install** opens the official install page.
   - **FreeLLMAPI and other HTTP providers**: **Set key** stores the API key in VS Code's secret storage. The key
     is passed to AgentForge only as an environment variable when it runs, and is never written to a file.
+  - **Model** (Claude, Codex, Antigravity) pins the model AgentForge asks for, for example `sonnet` or `opus` for
+    Claude. Leave it empty to use the CLI's own default. Use this if you see "There's an issue with the selected
+    model (auto)": the VS Code extension offers `auto`, but an older `claude` CLI on your PATH may not know it.
+    Updating the CLI (`claude update`) also fixes it.
   - **Edit URL / model** changes where an HTTP provider lives. For FreeLLMAPI on another computer in your network,
-    enter its IP, for example `http://192.168.1.50:3001/v1`. (Same as `python -m agentforge providers set
+    enter its IP, for example `http://192.168.1.50:3001/v1`. If you enter only `http://IP:3001`, AgentForge adds `/v1`
+    (FreeLLMAPI shows its dashboard at `/` and serves the API at `/v1`). (Same as `python -m agentforge providers set
     freellmapi --base-url http://192.168.1.50:3001/v1`.)
   - **Test** sends one tiny message ("Reply with OK") and tells you whether the provider answers. This uses a
     little of that provider's quota.
@@ -108,10 +113,10 @@ All command output appears in the **AgentForge** output panel (View → Output �
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.3.1.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.3.2.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.3.1.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.3.2.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the

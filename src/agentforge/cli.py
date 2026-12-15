@@ -397,7 +397,7 @@ def cmd_chat(args) -> int:
 
 
 def cmd_providers(args) -> int:
-    from .console import ConsoleError, add_provider, provider_rows, set_enabled, set_endpoint
+    from .console import ConsoleError, add_provider, hint, provider_rows, set_enabled, set_endpoint
 
     root = _ws_root(args)
     action = args.action or "list"
@@ -437,7 +437,7 @@ def cmd_providers(args) -> int:
             "measured": res.usage.measured,
             "input_tokens": res.usage.input_tokens,
             "output_tokens": res.usage.output_tokens,
-            "error": res.error,
+            "error": hint(args.name, res.error),
             "error_kind": res.error_kind,
         }
         _emit(data, args.json, f"{args.name}: {'pass' if res.ok else 'FAIL'} {res.error or ''}".strip())
