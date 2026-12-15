@@ -52,3 +52,18 @@ def test_two_projects_have_separate_ledgers(repo, tmp_path):
     main(["-C", str(other), "enable"])
     assert (repo / ".agentforge" / "ledger.sqlite3").exists()
     assert (other / ".agentforge" / "ledger.sqlite3").exists()
+
+
+def test_python_dash_m_entry_point(repo):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    out = subprocess.run(
+        [sys.executable, "-m", "agentforge", "--version"],
+        capture_output=True,
+        text=True,
+        env={**__import__("os").environ, "PYTHONPATH": str(src)},
+    )
+    assert out.returncode == 0 and out.stdout.strip().startswith("0.1")

@@ -36,6 +36,9 @@ agentforge handoff search "billing rounding"
 agentforge disable          # tracked files return to their exact state before enable
 ```
 
+On Windows, if `agentforge` is "not recognized", the Python Scripts folder is not on PATH: use
+`python -m agentforge <command>` instead (for example `python -m agentforge enable`).
+
 Set `AGENTFORGE_DISABLED=1` to switch the Kernel off for one shell session without touching the project.
 `agentforge enable --instructions` also adds a clearly marked block to AGENTS.md, CLAUDE.md and GEMINI.md;
 `disable` removes it byte-for-byte.
