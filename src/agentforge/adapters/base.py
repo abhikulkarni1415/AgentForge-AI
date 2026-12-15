@@ -70,6 +70,8 @@ class Adapter:
 
     def run(self, req: RunRequest) -> RunResult:
         cmd = self.build_command(req)
+        # On Windows the CLIs are .cmd shims that CreateProcess cannot find by bare name.
+        cmd[0] = shutil.which(cmd[0]) or cmd[0]
         try:
             proc = subprocess.run(
                 cmd,

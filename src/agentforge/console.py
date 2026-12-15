@@ -1,0 +1,214 @@
+"""Back end for interactive front ends (the VS Code panel): chat, provider management and usage totals.
+
+Chat is read-only by design. Code changes go through Kernel tasks, which run in an isolated worktree with gates
+and an independent review, so a chat message can never edit the developer's checkout.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import router
+from .adapters import BUILTIN, RunRequest
+from .spec import TaskSpec
+from .usage import Usage
+
+_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+CLI_LOGIN = {"claude": ["claude"], "codex": ["codex", "login"], "agy": ["agy", "login"]}
+
+
+class ConsoleError(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- providers
+def _signed_in(name: str, adapter) -> bool | None:
+    """Only Antigravity has a documented, side-effect-free status command. Unknown stays None."""
+    if name == "agy" and adapter.available():
+        try:
+            agy = shutil.which("agy") or "agy"
+            return subprocess.run([agy, "login", "--status"], capture_output=True, timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return None
+
+
+def provider_rows(config, adapters) -> list[dict]:
+    rows = []
+    for name, pc in config.providers.items():
+        ad = adapters.get(name)
+        ptype = pc.extra.get("type", name)
+        key_env = pc.extra.get("api_key_env")
+        rows.append(
+            {
+                "name": name,
+                "type": ptype,
+                "enabled": pc.enabled,
+                "role": pc.role,
+                "paid": pc.paid,
+                "kind": "http" if key_env else "cli",
+                "installed": bool(ad and ad.available()) if not key_env else None,
+                "signed_in": _signed_in(name, ad) if ad else None,
+                "model": pc.extra.get("model"),
+                "base_url": pc.extra.get("base_url"),
+                "api_key_env": key_env,
+                "key_set": bool(os.environ.get(key_env)) if key_env else None,
+                "login_command": CLI_LOGIN.get(ptype),
+                "supported": ad is not None,
+            }
+        )
+    return rows
+
+
+def _config_path(root: Path) -> Path:
+    path = Path(root) / ".agentforge" / "config.toml"
+    if not path.exists():
+        raise ConsoleError("AgentForge is not enabled here. Switch it on first.")
+    return path
+
+
+def _toml_str(s: str) -> str:
+    import json
+
+    return json.dumps(s)
+
+
+def add_provider(root: Path, name: str, base_url: str, model: str, key_env: str, role: str = "summaries") -> None:
+    """Add an OpenAI-compatible HTTP provider. The key itself is never written; only the env var name is."""
+    import tomllib
+
+    path = _config_path(root)
+    if not _NAME.match(name):
+        raise ConsoleError("name must start with a letter and use lowercase letters, digits and hyphens")
+    if name in tomllib.loads(path.read_text(encoding="utf-8")).get("providers", {}):
+        raise ConsoleError(f"provider '{name}' already exists")
+    if not re.match(r"^https?://", base_url or ""):
+        raise ConsoleError("base URL must start with http:// or https://")
+    if not re.match(r"^[A-Z_][A-Z0-9_]*$", key_env or ""):
+        raise ConsoleError("key variable must look like MY_PROVIDER_KEY")
+    block = (
+        f'\n[providers.{name}]\ntype = "openai"\nenabled = true\nrole = {_toml_str(role)}\n'
+        f"base_url = {_toml_str(base_url)}\napi_key_env = {_toml_str(key_env)}\nmodel = {_toml_str(model or 'auto')}\n"
+        "timeout_minutes = 5\n"
+    )
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
+
+
+def set_enabled(root: Path, name: str, enabled: bool) -> None:
+    path = _config_path(root)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = re.compile(rf"^\s*\[providers\.{re.escape(name)}\]\s*$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        raise ConsoleError(f"no provider named '{name}'")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    value = f"enabled = {'true' if enabled else 'false'}"
+    for i in range(start + 1, end):
+        if re.match(r"^\s*enabled\s*=", lines[i]):
+            lines[i] = value
+            break
+    else:
+        lines.insert(start + 1, value)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------- usage
+def usage_summary(ledger) -> dict:
+    rows = ledger.db.execute(
+        "SELECT provider, COUNT(*) runs, SUM(measured) measured, SUM(input_tokens) i, SUM(output_tokens) o, "
+        "SUM(cache_read_tokens) cr, SUM(cache_write_tokens) cw, SUM(reasoning_tokens) r, SUM(cost_usd) c "
+        "FROM usage GROUP BY provider ORDER BY provider"
+    ).fetchall()
+    providers = []
+    total = Usage()
+    for r in rows:
+        u = Usage(r["i"], r["o"], r["cr"], r["cw"], r["r"], r["c"])
+        total = total + u
+        providers.append(
+            {
+                "provider": r["provider"],
+                "runs": r["runs"],
+                "unmeasured_runs": r["runs"] - (r["measured"] or 0),
+                "input_tokens": u.input_tokens,
+                "output_tokens": u.output_tokens,
+                "cache_read_tokens": u.cache_read_tokens,
+                "cache_write_tokens": u.cache_write_tokens,
+                "reasoning_tokens": u.reasoning_tokens,
+                "cost_usd": u.cost_usd,
+            }
+        )
+    return {
+        "providers": providers,
+        "total": {
+            "input_tokens": total.input_tokens,
+            "output_tokens": total.output_tokens,
+            "cache_read_tokens": total.cache_read_tokens,
+            "cost_usd": total.cost_usd,
+        },
+        "note": "Unknown usage is shown as null, never as zero. cost_usd is the API-equivalent price a CLI reports.",
+    }
+
+
+# ---------------------------------------------------------------- chat
+def chat(
+    config, ledger, adapters, prompt: str, provider: str = "auto", session: str | None = None, resume: str | None = None
+) -> dict:
+    """One read-only turn with a provider, in the project folder. Usage is recorded under task chat-<session>."""
+    if not prompt.strip():
+        raise ConsoleError("the message is empty")
+    sid = re.sub(r"[^a-z0-9-]", "-", (session or "default").lower())[:40].strip("-") or "default"
+    record = TaskSpec(id=f"chat-{sid}", objective="Chat session from the VS Code panel", kind="research", tags=["chat"])
+    if ledger.task(record.id) is None:
+        ledger.create_task(record, status="completed")
+    if provider in ("", "auto"):
+        role = "plan" if config.routing.get("plan") else "coding"
+        try:
+            provider = router.pick(role, record, adapters, config)
+        except router.NoProvider as exc:
+            raise ConsoleError(str(exc)) from exc
+    elif provider not in adapters:
+        raise ConsoleError(f"unknown provider '{provider}'")
+    elif not router.eligible(provider, adapters, config, record):
+        pc = config.providers.get(provider)
+        why = "switched off" if pc and not pc.enabled else "paid" if pc and pc.paid else "not installed or no key"
+        raise ConsoleError(f"provider '{provider}' cannot be used: {why}")
+    pc = config.providers[provider]
+    attempt = 1 + len(ledger.steps(record.id))
+    step = ledger.start_step(record.id, "chat", attempt, provider)
+    req = RunRequest(
+        prompt=prompt,
+        workdir=config.root,
+        read_only=True,
+        max_turns=pc.max_turns,
+        timeout_s=60 * pc.timeout_minutes,
+        resume_session=resume,
+        model=pc.extra.get("model"),
+    )
+    res = adapters[provider].run(req)
+    ledger.record_usage(record.id, step, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:])
+    ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
+    u = res.usage
+    return {
+        "ok": res.ok,
+        "text": res.text,
+        "provider": provider,
+        "session_id": res.session_id,
+        "model": res.model,
+        "error": res.error,
+        "error_kind": res.error_kind,
+        "usage": {
+            "input_tokens": u.input_tokens,
+            "output_tokens": u.output_tokens,
+            "cache_read_tokens": u.cache_read_tokens,
+            "reasoning_tokens": u.reasoning_tokens,
+            "cost_usd": u.cost_usd,
+        },
+    }
+
+
+__all__ = ["BUILTIN", "ConsoleError", "add_provider", "chat", "provider_rows", "set_enabled", "usage_summary"]

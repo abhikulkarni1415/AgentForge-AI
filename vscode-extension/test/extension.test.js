@@ -57,7 +57,7 @@ function mockVscode(rootDir, settings) {
   const lines = [];
   let provider;
   class EventEmitter { constructor() { this.event = () => {}; } fire() {} }
-  return {
+  const mock = {
     registered, status, lines, get provider() { return provider; },
     api: {
       EventEmitter,
@@ -67,7 +67,8 @@ function mockVscode(rootDir, settings) {
       StatusBarAlignment: { Left: 1 },
       ProgressLocation: { Notification: 15 },
       RelativePattern: class { constructor(b, p) { this.base = b; this.pattern = p; } },
-      Uri: { file: (p) => ({ fsPath: p }) },
+      Uri: { file: (p) => ({ fsPath: p }), joinPath: (u, ...p) => ({ fsPath: path.join(u.fsPath, ...p) }), parse: (s) => s },
+      env: { openExternal() {} },
       workspace: {
         workspaceFolders: [{ uri: { fsPath: rootDir } }],
         getConfiguration: () => ({ get: (k) => settings[k] }),
@@ -78,6 +79,7 @@ function mockVscode(rootDir, settings) {
         createOutputChannel: () => ({ show() {}, append: (s) => lines.push(s), appendLine: (s) => lines.push(s + "\n"), dispose() {} }),
         createStatusBarItem: () => status,
         registerTreeDataProvider: (_id, p) => { provider = p; return { dispose() {} }; },
+        registerWebviewViewProvider: (_id, p) => { mock.webviewProvider = p; return { dispose() {} }; },
         showWarningMessage() {}, showInformationMessage() {}, showErrorMessage() {},
         visibleTextEditors: [],
       },
@@ -86,6 +88,18 @@ function mockVscode(rootDir, settings) {
         executeCommand: async () => {},
       },
     },
+  };
+  return mock;
+}
+
+function fakeContext() {
+  const store = new Map();
+  return {
+    subscriptions: [],
+    extensionUri: { fsPath: path.join(__dirname, "..") },
+    workspaceState: { get: (k) => store.get(k), update: async (k, v) => store.set(k, v) },
+    globalState: { get: (k, d) => (store.has("g" + k) ? store.get("g" + k) : d), update: async (k, v) => store.set("g" + k, v) },
+    secrets: { get: async () => undefined, store: async () => {} },
   };
 }
 
@@ -107,7 +121,7 @@ test("activate registers every contributed command and shows the off state", () 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
   const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
   const ext = loadExtension(mock);
-  ext.activate({ subscriptions: [] });
+  ext.activate(fakeContext());
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
   for (const c of pkg.contributes.commands) assert.ok(mock.registered.has(c.command), c.command);
   assert.match(mock.status.text, /AgentForge: off/);
@@ -120,10 +134,27 @@ test("task list comes from the real CLI in a workspace", { skip: !process.env.AG
   fs.writeFileSync(path.join(dir, ".agentforge", "config.toml"), "[repos.api]\npath = 'api'\n");
   const mock = mockVscode(dir, { pythonPath: process.env.AGENTFORGE_PYTHON, refreshSeconds: 0 });
   const ext = loadExtension(mock);
-  ext.activate({ subscriptions: [] });
+  ext.activate(fakeContext());
   assert.match(mock.status.text, /AgentForge: workspace/);
   await mock.provider.refresh();
   assert.deepStrictEqual(mock.provider.tasks, []);
   assert.ok(!mock.lines.join("").includes("Could not read task status"), mock.lines.join(""));
+  ext.deactivate();
+});
+
+
+test("panel HTML has a strict CSP and every element the script uses", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  const html = mock.webviewProvider._html({ cspSource: "vscode-resource:", asWebviewUri: (u) => u.fsPath }, { fsPath: "/m" });
+  assert.match(html, /default-src 'none'/);
+  assert.match(html, /script-src 'nonce-/);
+  const script = fs.readFileSync(path.join(__dirname, "..", "media", "main.js"), "utf8");
+  const ids = [...script.matchAll(/\$\("#([a-z-]+)/g)].map((m) => m[1]);
+  assert.ok(ids.length > 10);
+  for (const id of new Set(ids)) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  for (const w of ["Fetching", "Ebbing"]) assert.ok(html.includes(w));
   ext.deactivate();
 });

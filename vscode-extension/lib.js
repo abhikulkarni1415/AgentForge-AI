@@ -92,3 +92,134 @@ module.exports = {
   projectState,
   pythonCommand,
 };
+
+// ---------------------------------------------------------------- chat panel helpers
+// Forge-themed status words shown while a provider is working.
+const STATUS_WORDS = [
+  "Thinking", "Fetching", "Ebbing", "Forging", "Smelting", "Tempering", "Hammering", "Kindling", "Annealing",
+  "Pondering", "Sifting", "Weaving", "Distilling", "Untangling", "Charting", "Mulling", "Polishing", "Brewing",
+  "Sketching", "Stoking", "Quenching", "Riveting", "Whittling", "Assaying",
+];
+
+function statusWord(seed) {
+  const i = Math.abs(Math.floor(seed)) % STATUS_WORDS.length;
+  return STATUS_WORDS[i];
+}
+
+function newSession(now = Date.now()) {
+  return { id: `s${now.toString(36)}`, title: "New chat", created: now, messages: [], providerSessions: {} };
+}
+
+function sessionTitle(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  return t.length > 40 ? `${t.slice(0, 39)}…` : t || "New chat";
+}
+
+const SLASH = {
+  "/help": "Show what the panel can do",
+  "/clear": "Start a new chat",
+  "/plan": "Plan a change across repositories: /plan <what should change>",
+  "/task": "Run a Kernel task in an isolated worktree: /task <what should change>",
+  "/status": "Show AgentForge tasks",
+  "/usage": "Show token use per provider",
+  "/providers": "Show and connect providers",
+};
+
+function parseSlash(text) {
+  const m = String(text || "").match(/^\s*(\/[a-z]+)(?:\s+([\s\S]*))?$/);
+  if (!m || !SLASH[m[1]]) return null;
+  return { command: m[1], rest: (m[2] || "").trim() };
+}
+
+function slug(text, limit = 30) {
+  const s = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return s.slice(0, limit).replace(/-+$/g, "") || "task";
+}
+
+function tomlString(s) {
+  return JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
+}
+
+function taskToml(objective, acceptance, now = Date.now()) {
+  const id = `${slug(objective, 30)}-${now.toString(36).slice(-5)}`;
+  const tests = (Array.isArray(acceptance) ? acceptance : [acceptance]).map((c) => String(c).trim()).filter(Boolean);
+  if (!tests.length) throw new Error("A task needs at least one test command that proves it works.");
+  const body = [
+    "[task]",
+    `id = ${tomlString(id)}`,
+    `objective = ${tomlString(objective)}`,
+    `acceptance = [${tests.map(tomlString).join(", ")}]`,
+    "",
+  ].join("\n");
+  return { id, body };
+}
+
+function parsePlanPath(out) {
+  const m = String(out || "").match(/Plan written to (.+?\.toml)/);
+  return m ? m[1].trim() : null;
+}
+
+function parseJson(out) {
+  const text = String(out || "").trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+// Spawn the CLI. Returns { done: Promise<{code, out}>, kill() }. `spawn` is injectable for tests.
+function spawnCli(spawn, command, argv, { cwd, env, input, onData } = {}) {
+  let proc;
+  let out = "";
+  const done = new Promise((resolve) => {
+    try {
+      proc = spawn(command, argv, { cwd, env });
+    } catch (err) {
+      return resolve({ code: 1, out: String(err) });
+    }
+    const feed = (d) => {
+      const s = d.toString();
+      out += s;
+      if (onData) onData(s);
+    };
+    proc.stdout.on("data", feed);
+    proc.stderr.on("data", feed);
+    proc.on("error", (err) => resolve({ code: 1, out: `Could not start ${command}: ${err.message}` }));
+    proc.on("close", (code) => resolve({ code: code === null ? 130 : code, out }));
+    if (input !== undefined) proc.stdin.end(input);
+    else proc.stdin.end();
+  });
+  return { done, kill: () => proc && proc.kill() };
+}
+
+function formatTokens(n) {
+  if (n === null || n === undefined) return "unknown";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(n);
+}
+
+module.exports.STATUS_WORDS = STATUS_WORDS;
+module.exports.SLASH = SLASH;
+Object.assign(module.exports, {
+  formatTokens,
+  newSession,
+  parseJson,
+  parsePlanPath,
+  parseSlash,
+  sessionTitle,
+  slug,
+  spawnCli,
+  statusWord,
+  taskToml,
+});

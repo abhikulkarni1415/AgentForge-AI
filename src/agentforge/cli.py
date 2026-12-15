@@ -207,7 +207,7 @@ def cmd_handoff(args) -> int:
 
 
 def cmd_doctor(args) -> int:
-    root = _root(args)
+    root = _ws_root(args)
     cfg = Config.load(root)
     print(f"agentforge {__version__}; project {'enabled' if _enabled(root) else 'NOT enabled'}: {root}")
     adapters = build_adapters(cfg)
@@ -361,6 +361,109 @@ def cmd_ws_ask(args) -> int:
     return 0 if out.status in ("awaiting_approval", "completed") else 2
 
 
+# ---------------------------------------------------------------- panel back end: chat, providers, usage
+def _console_open(args):
+    root = _ws_root(args)
+    _guard(root)
+    return _open(root)
+
+
+def _emit(data, as_json: bool, text: str) -> None:
+    print(json.dumps(data, indent=1) if as_json else text)
+
+
+def cmd_chat(args) -> int:
+    from .console import ConsoleError, chat
+
+    cfg, led = _console_open(args)
+    prompt = " ".join(args.prompt) if args.prompt and args.prompt != ["-"] else sys.stdin.read()
+    try:
+        res = chat(cfg, led, build_adapters(cfg), prompt, args.provider, args.session, args.resume)
+    except ConsoleError as exc:
+        res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
+    u = res.get("usage") or {}
+    _emit(
+        res,
+        args.json,
+        (res["text"] if res["ok"] else f"error: {res['error']}")
+        + f"\n[{res.get('provider', '-')}] tokens in {_fmt(u.get('input_tokens'))} out {_fmt(u.get('output_tokens'))}",
+    )
+    return 0 if res["ok"] else 2
+
+
+def cmd_providers(args) -> int:
+    from .console import ConsoleError, add_provider, provider_rows, set_enabled
+
+    root = _ws_root(args)
+    action = args.action or "list"
+    if action != "list" and not args.name:
+        sys.exit(f"error: `providers {action}` needs a provider name")
+    if action == "add" and not (args.base_url and args.key_env):
+        sys.exit("error: `providers add` needs --base-url and --key-env")
+    try:
+        if action == "add":
+            add_provider(root, args.name, args.base_url, args.model, args.key_env, args.role)
+            print(f"added provider {args.name}; put its key in the environment variable {args.key_env}")
+            return 0
+        if action in ("enable", "disable"):
+            set_enabled(root, args.name, action == "enable")
+            print(f"{args.name} {action}d")
+            return 0
+    except ConsoleError as exc:
+        sys.exit(f"error: {exc}")
+    cfg = Config.load(root)
+    adapters = build_adapters(cfg)
+    if action == "test":
+        if args.name not in adapters:
+            sys.exit(f"error: unknown provider '{args.name}'")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = adapters[args.name].run(
+                RunRequest("Reply with OK", Path(tmp), read_only=True, max_turns=1, timeout_s=180)
+            )
+        data = {
+            "name": args.name,
+            "ok": res.ok,
+            "measured": res.usage.measured,
+            "input_tokens": res.usage.input_tokens,
+            "output_tokens": res.usage.output_tokens,
+            "error": res.error,
+            "error_kind": res.error_kind,
+        }
+        _emit(data, args.json, f"{args.name}: {'pass' if res.ok else 'FAIL'} {res.error or ''}".strip())
+        return 0 if res.ok else 2
+    rows = provider_rows(cfg, adapters)
+    lines = [
+        f"{r['name']:<12} {'on ' if r['enabled'] else 'off'} {r['type']:<10} role={r['role']:<9} "
+        + (
+            "key set"
+            if r["key_set"]
+            else "key missing"
+            if r["kind"] == "http"
+            else "installed"
+            if r["installed"]
+            else "not installed"
+        )
+        for r in rows
+    ]
+    _emit(rows, args.json, "\n".join(lines))
+    return 0
+
+
+def cmd_usage(args) -> int:
+    from .console import usage_summary
+
+    cfg, led = _console_open(args)
+    data = usage_summary(led)
+    lines = [f"{'provider':<12}{'runs':>6}{'in':>14}{'out':>12}{'cache read':>14}{'unmeasured':>12}"]
+    for p in data["providers"]:
+        lines.append(
+            f"{p['provider'] or '-':<12}{p['runs']:>6}{_fmt(p['input_tokens']):>14}{_fmt(p['output_tokens']):>12}"
+            f"{_fmt(p['cache_read_tokens']):>14}{p['unmeasured_runs']:>12}"
+        )
+    _emit(data, args.json, "\n".join(lines))
+    return 0
+
+
 # ---------------------------------------------------------------- MCP server
 def cmd_mcp_serve(args) -> int:
     from .mcp_server import Server
@@ -465,6 +568,25 @@ def main(argv=None) -> int:
     wk.add_argument("request", nargs="+")
     wk.add_argument("--yes", action="store_true", help="run the plan straight away instead of only writing it")
     wk.set_defaults(fn=cmd_ws_ask)
+    c = sub.add_parser("chat", help="one read-only message to a provider (reads the prompt from stdin with -)")
+    c.add_argument("prompt", nargs="*")
+    c.add_argument("--provider", default="auto")
+    c.add_argument("--session", help="chat session name; usage is grouped under it")
+    c.add_argument("--resume", help="provider session id to continue")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_chat)
+    pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
+    pv.add_argument("action", nargs="?", choices=["list", "add", "enable", "disable", "test"])
+    pv.add_argument("name", nargs="?")
+    pv.add_argument("--base-url")
+    pv.add_argument("--model", default="auto")
+    pv.add_argument("--key-env")
+    pv.add_argument("--role", default="summaries")
+    pv.add_argument("--json", action="store_true")
+    pv.set_defaults(fn=cmd_providers)
+    us = sub.add_parser("usage", help="token use per provider")
+    us.add_argument("--json", action="store_true")
+    us.set_defaults(fn=cmd_usage)
     m = sub.add_parser("mcp", help="MCP server for Claude Code, Codex and other MCP clients")
     msub = m.add_subparsers(dest="mcmd", required=True)
     msub.add_parser("serve", help="serve MCP over stdio (started by the client)").set_defaults(fn=cmd_mcp_serve)

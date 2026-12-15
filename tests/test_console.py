@@ -1,0 +1,84 @@
+import json
+
+import pytest
+from conftest import make_config
+
+from agentforge.adapters import FakeAdapter, FakeStep, build_adapters
+from agentforge.cli import main
+from agentforge.config import Config
+from agentforge.console import ConsoleError, add_provider, chat, provider_rows, set_enabled, usage_summary
+from agentforge.usage import Usage
+
+
+def test_chat_is_read_only_and_recorded(repo):
+    cfg, led = make_config(repo)
+    cfg.routing["plan"] = ["author"]
+    author = FakeAdapter(script=[FakeStep(text="Hello", writes={"x.txt": "no"})])
+    res = chat(cfg, led, {"author": author}, "hi", session="s1")
+    assert res["ok"] and res["text"] == "Hello" and res["provider"] == "author"
+    assert author.calls[0].read_only and not (repo / "x.txt").exists()
+    res2 = chat(cfg, led, {"author": author}, "again", provider="author", session="s1", resume=res["session_id"])
+    assert author.calls[1].resume_session == res["session_id"] and res2["ok"]
+    summary = usage_summary(led)
+    assert summary["providers"][0]["provider"] == "author" and summary["providers"][0]["runs"] == 2
+    assert summary["total"]["input_tokens"] == 200
+
+
+def test_chat_refuses_switched_off_or_unknown_provider(repo):
+    cfg, led = make_config(repo)
+    cfg.providers["author"].enabled = False
+    with pytest.raises(ConsoleError, match="switched off"):
+        chat(cfg, led, {"author": FakeAdapter()}, "hi", provider="author")
+    with pytest.raises(ConsoleError, match="unknown"):
+        chat(cfg, led, {"author": FakeAdapter()}, "hi", provider="nope")
+    with pytest.raises(ConsoleError):
+        chat(cfg, led, {"author": FakeAdapter()}, "   ")
+
+
+def test_unknown_usage_stays_unknown(repo):
+    cfg, led = make_config(repo)
+    cfg.routing["plan"] = ["author"]
+    chat(cfg, led, {"author": FakeAdapter(script=[FakeStep(usage=Usage())])}, "hi")
+    p = usage_summary(led)["providers"][0]
+    assert p["input_tokens"] is None and p["unmeasured_runs"] == 1
+
+
+def test_add_enable_disable_provider(repo, monkeypatch):
+    make_config(repo)
+    add_provider(repo, "groq", "https://api.example.com/v1", "llama", "GROQ_KEY")
+    text = (repo / ".agentforge" / "config.toml").read_text()
+    assert "GROQ_KEY" in text and 'type = "openai"' in text
+    with pytest.raises(ConsoleError):
+        add_provider(repo, "groq", "https://x/v1", "m", "K")
+    with pytest.raises(ConsoleError):
+        add_provider(repo, "Bad Name", "https://x/v1", "m", "K")
+    with pytest.raises(ConsoleError):
+        add_provider(repo, "ok", "ftp://x", "m", "K")
+    cfg = Config.load(repo)
+    rows = {r["name"]: r for r in provider_rows(cfg, build_adapters(cfg))}
+    assert rows["groq"]["kind"] == "http" and rows["groq"]["key_set"] is False and rows["groq"]["supported"]
+    monkeypatch.setenv("GROQ_KEY", "x")
+    cfg = Config.load(repo)
+    assert {r["name"]: r for r in provider_rows(cfg, build_adapters(cfg))}["groq"]["key_set"] is True
+    set_enabled(repo, "groq", False)
+    set_enabled(repo, "freellmapi", True)
+    cfg = Config.load(repo)
+    assert cfg.providers["groq"].enabled is False and cfg.providers["freellmapi"].enabled is True
+    assert cfg.providers["claude"].enabled is True  # other sections untouched
+    with pytest.raises(ConsoleError):
+        set_enabled(repo, "missing", True)
+
+
+def test_cli_json_commands(repo, capsys, monkeypatch):
+    make_config(repo)
+    assert main(["-C", str(repo), "providers", "--json"]) == 0
+    names = [r["name"] for r in json.loads(capsys.readouterr().out)]
+    assert {"claude", "codex", "agy", "freellmapi"} <= set(names)
+    assert main(["-C", str(repo), "usage", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["providers"] == []
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("hello"))
+    assert main(["-C", str(repo), "chat", "-", "--provider", "nope", "--json"]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and "unknown provider" in out["error"]
+    with pytest.raises(SystemExit):
+        main(["-C", str(repo), "providers", "enable"])

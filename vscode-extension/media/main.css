@@ -1,0 +1,66 @@
+:root { --gap: 8px; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); }
+#app { display: flex; flex-direction: column; height: 100vh; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--vscode-panel-border); padding: 0 6px; align-items: center; }
+.tabs button.tab { background: none; border: none; color: var(--vscode-descriptionForeground); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; }
+.tabs button.tab.active { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder); }
+.tabs .spacer { flex: 1; }
+.icon-btn { background: none; border: none; color: var(--vscode-foreground); cursor: pointer; padding: 4px 6px; border-radius: 4px; }
+.icon-btn:hover { background: var(--vscode-toolbar-hoverBackground); }
+.view { flex: 1; overflow: auto; display: none; }
+.view.active { display: flex; flex-direction: column; }
+.sessions { display: flex; gap: 6px; padding: 6px 8px; align-items: center; border-bottom: 1px solid var(--vscode-panel-border); }
+.sessions select { flex: 1; min-width: 0; }
+select, input, textarea { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; padding: 4px 6px; font: inherit; }
+#messages { flex: 1; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 10px; }
+.empty { color: var(--vscode-descriptionForeground); text-align: center; margin-top: 30%; line-height: 1.6; }
+.msg { border-radius: 6px; padding: 8px 10px; line-height: 1.5; word-wrap: break-word; }
+.msg.user { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border); align-self: flex-end; max-width: 92%; }
+.msg.assistant { background: transparent; }
+.msg.system { color: var(--vscode-descriptionForeground); font-style: italic; }
+.msg.error { border-left: 3px solid var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
+.msg.log pre { max-height: 260px; overflow: auto; font-size: 0.9em; }
+.msg .meta { font-size: 0.85em; color: var(--vscode-descriptionForeground); margin-top: 4px; display: flex; gap: 8px; align-items: center; }
+.msg pre { background: var(--vscode-textCodeBlock-background); padding: 8px; border-radius: 4px; overflow: auto; }
+.msg code { font-family: var(--vscode-editor-font-family); }
+.msg .actions { display: flex; gap: 6px; margin-top: 6px; }
+button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+button.primary:hover { background: var(--vscode-button-hoverBackground); }
+button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+#status { padding: 4px 12px; color: var(--vscode-descriptionForeground); font-size: 0.92em; display: none; }
+#status.on { display: block; }
+#status .star { display: inline-block; animation: spin 2.4s linear infinite; color: var(--vscode-charts-orange, #d97706); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.composer { border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 8px; margin: 6px 8px; background: var(--vscode-input-background); }
+.composer:focus-within { border-color: var(--vscode-focusBorder); }
+.composer textarea { width: 100%; border: none; background: transparent; resize: none; min-height: 52px; max-height: 200px; padding: 8px 10px; outline: none; }
+.composer .test { display: none; padding: 0 8px 6px; }
+.composer .test.on { display: block; }
+.composer .test input { width: 100%; }
+.composer .row { display: flex; gap: 4px; padding: 4px 6px; align-items: center; }
+.composer .row select { border: none; background: transparent; color: var(--vscode-descriptionForeground); max-width: 40%; }
+.composer .row .spacer { flex: 1; }
+#send { border-radius: 50%; width: 26px; height: 26px; padding: 0; }
+.footer { display: flex; gap: 6px; padding: 4px 10px 8px; align-items: center; font-size: 0.9em; color: var(--vscode-descriptionForeground); }
+.footer button { background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.footer button:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
+.cards { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.card { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 8px 10px; }
+.card .head { display: flex; align-items: center; gap: 8px; }
+.card .name { font-weight: 600; flex: 1; }
+.card .sub { color: var(--vscode-descriptionForeground); font-size: 0.9em; margin: 4px 0; }
+.card .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot.ok { background: var(--vscode-testing-iconPassed, #3fb950); }
+.dot.warn { background: var(--vscode-editorWarning-foreground, #d29922); }
+.dot.off { background: var(--vscode-disabledForeground, #888); }
+.bar { height: 6px; background: var(--vscode-panel-border); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.bar > div { height: 100%; background: var(--vscode-charts-blue, #3b82f6); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: right; padding: 3px 4px; }
+th:first-child, td:first-child { text-align: left; }
+.note { color: var(--vscode-descriptionForeground); font-size: 0.88em; padding: 0 10px 10px; }
+#toast { position: fixed; bottom: 70px; left: 10px; right: 10px; background: var(--vscode-notifications-background); border: 1px solid var(--vscode-notifications-border, var(--vscode-panel-border)); padding: 6px 10px; border-radius: 6px; display: none; }
+#toast.on { display: block; }
+label.switch { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }

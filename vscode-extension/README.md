@@ -8,14 +8,63 @@ before.
 
 ## What you get
 
+### 1. The AgentForge panel (left activity bar, anvil icon, `Ctrl+Alt+A`)
+
+A chat panel in the same place as the Claude Code and Codex panels, with three tabs.
+
+**Chat**
+- Type a message and press Enter (Shift+Enter for a new line). Esc stops a running request.
+- **Mode** picker:
+  - **Ask · read-only**: the provider can read the project but cannot change any file.
+  - **Plan · across repos**: in a multi-repo workspace, turns your request into a plan with a **Run this plan**
+    button. Nothing runs before you click it.
+  - **Task · isolated worktree**: changes code on branch `agentforge/<id>` in a separate worktree, runs your test
+    command, gets an independent review, and stops for you to merge. Fill in the test command box (for example
+    `pytest -q` or `npm test`). In a workspace, Task makes a plan first.
+- **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
+  Follow-up messages continue the same provider conversation.
+- **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and
+  press `Ctrl+Alt+K`, or right-click → Add Selection to AgentForge Chat.
+- **Chats**: the list at the top keeps your earlier chats for this folder. ＋ starts a new chat, 🗑 deletes one.
+- While a provider works you see a status line such as `✻ Forging… (12s · claude · Esc to stop)`.
+- Each answer shows which provider and model answered and how many tokens it used, with a copy button.
+- Slash commands: `/help`, `/clear`, `/plan <request>`, `/task <request>`, `/status`, `/usage`, `/providers`.
+- **Tokens** button at the bottom opens the Usage tab.
+
+**Providers**
+- One card per provider, with an on/off switch, a status dot (green: ready, orange: needs setup, grey: off) and
+  buttons:
+  - **Claude Code, Codex, Antigravity**: **Sign in** opens a terminal with the provider's own official sign-in
+    (`claude` then `/login`, `codex login`, `agy login`). AgentForge never sees those credentials. If the CLI is
+    missing, **How to install** opens the official install page.
+  - **FreeLLMAPI and other HTTP providers**: **Set key** stores the API key in VS Code's secret storage. The key
+    is passed to AgentForge only as an environment variable when it runs, and is never written to a file.
+  - **Test** sends one tiny message ("Reply with OK") and tells you whether the provider answers. This uses a
+    little of that provider's quota.
+- **Add provider** adds any OpenAI-compatible service (for example OpenRouter, Groq, or another FreeLLMAPI). It asks for
+  a short name, the base URL and the model, then for the key.
+
+**Usage**
+- Tokens per provider: runs, input, output and cache-read tokens, with a bar for each provider and a total.
+- It counts everything AgentForge ran in this folder: chats, plans and tasks. A run whose provider reported no
+  numbers is marked `(n?)` and is never counted as zero. Work you do directly in Claude Code or Codex is not
+  included.
+
+### 2. Status bar and task list
+
 - **Status bar** (bottom left): `AgentForge: off`, `AgentForge: on` (one repository) or `AgentForge: workspace`
   (several repositories). Click it for the actions that fit.
-- **AgentForge Tasks** view in the Explorer side bar. It lists every task with its status, token use and branch.
-  A multi-repo task shows one child row per repository. While a task runs, the list refreshes by itself.
-- **Commands.** Press `Ctrl+Shift+P` and type "AgentForge":
+- **Tasks** view (in the AgentForge side bar): every task with status, tokens and branch. A multi-repo task shows
+  one child row per repository. Right-click to resume or to open a task's worktree.
+
+### 3. Commands (`Ctrl+Shift+P`, type "AgentForge")
 
 | Command | What it does |
 | --- | --- |
+| Open Chat | Opens the AgentForge panel (`Ctrl+Alt+A`) |
+| Add Selection to AgentForge Chat | Adds the selected code to your message (`Ctrl+Alt+K`) |
+| Add Provider | Adds an OpenAI-compatible provider |
+| Show Token Usage | Opens the Usage tab |
 | Switch On/Off for This Project | Switches the Kernel on for one repository, or off again (tracked files are restored) |
 | Make This Folder a Multi-Repo Workspace | Finds the git repositories inside the open folder and lets you pick them |
 | Plan a Change Across Repositories | You type a request; AgentForge writes a plan and opens it |
@@ -23,10 +72,18 @@ before.
 | Resume Task | Continues a paused task (also on right-click in the task list) |
 | Show Task Details | Prints the steps of a task (also by clicking it in the list) |
 | Open Worktree in New Window | Opens the isolated copy a task worked in, to read its changes |
-| Check Providers (Doctor) | Checks that Claude Code, Codex, Antigravity and FreeLLMAPI are installed and signed in |
-| Connect to Claude Code / Codex (MCP) | Lets the chat panels of Claude Code and Codex use AgentForge tools ([guide](../docs/MCP.md)) |
+| Check Providers (Doctor) | Checks that Claude Code, Codex, Antigravity and FreeLLMAPI are installed |
+| Connect to Claude Code / Codex (MCP) | Lets the Claude Code and Codex chat panels use AgentForge tools ([guide](../docs/MCP.md)) |
 
-All output appears in the **AgentForge** output panel (View → Output → AgentForge).
+All command output appears in the **AgentForge** output panel (View → Output → AgentForge).
+
+### What the panel does not do
+
+- It does not replace the Claude Code or Codex extensions. Keep using them as usual; the AgentForge panel sits
+  next to them.
+- Chat cannot edit your files. Code changes only happen in Task mode, in an isolated worktree, and you merge them.
+- It does not show the providers' own plan limits (for example your Claude Max weekly limit). It shows the
+  tokens that AgentForge recorded.
 
 ## Install (Windows)
 
@@ -46,14 +103,14 @@ All output appears in the **AgentForge** output panel (View → Output → Agent
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.1.0.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.2.0.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.1.0.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.2.0.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
-   status bar.
+   status bar and an anvil icon in the left activity bar.
 
 5. **If VS Code cannot find Python.** If the output panel says "Could not start python", open Settings
    (`Ctrl+,`), search for **AgentForge: Python Path**, and enter the full path of the Python where you ran

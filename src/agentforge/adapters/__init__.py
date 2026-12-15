@@ -14,6 +14,7 @@ BUILTIN = {
     "codex": CodexAdapter,
     "agy": AntigravityAdapter,
     "freellmapi": OpenAICompatAdapter,
+    "openai": OpenAICompatAdapter,
     "fake": FakeAdapter,
 }
 

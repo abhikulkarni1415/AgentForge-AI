@@ -6,11 +6,13 @@ const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const lib = require("./lib");
+const { ChatViewProvider } = require("./chatView");
 
 let output;
 let statusItem;
 let tree;
 let timer;
+let panel;
 
 function root() {
   const folders = vscode.workspace.workspaceFolders;
@@ -293,6 +295,32 @@ function activate(context) {
   reg("agentforge.openWorktree", openWorktree);
   reg("agentforge.doctor", () => cli(["doctor"], { show: true }));
   reg("agentforge.setupMcp", setupMcp);
+  panel = new ChatViewProvider(context, {
+    root,
+    python,
+    projectState: lib.projectState,
+    refreshTasks: () => tree.refresh(),
+    output,
+  });
+  const focusChat = () => vscode.commands.executeCommand("agentforge.chat.focus");
+  reg("agentforge.openChat", focusChat);
+  reg("agentforge.addSelection", async () => {
+    await focusChat();
+    panel._attach();
+  });
+  reg("agentforge.addProvider", async () => {
+    await focusChat();
+    panel._addProvider();
+  });
+  reg("agentforge.showUsage", async () => {
+    await focusChat();
+    if (panel.view) panel.view.webview.postMessage({ type: "showTab", tab: "usage" });
+  });
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider("agentforge.chat", panel, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+  );
   context.subscriptions.push(
     output,
     statusItem,
@@ -308,7 +336,10 @@ function activate(context) {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(r, ".agentforge/{config.toml,ledger.sqlite3*}"),
     );
-    const onChange = () => updateStatusBar();
+    const onChange = () => {
+      updateStatusBar();
+      panel.refresh();
+    };
     watcher.onDidCreate(onChange);
     watcher.onDidDelete(onChange);
     context.subscriptions.push(watcher);

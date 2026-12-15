@@ -1,0 +1,314 @@
+// AgentForge panel (runs inside the VS Code webview). It only renders state and posts user actions.
+(function () {
+  const vscode = acquireVsCodeApi();
+  const $ = (s) => document.querySelector(s);
+  const WORDS = window.AGENTFORGE_WORDS || ["Thinking"];
+  let state = { messages: [], sessions: [], providers: [], usage: null, projectState: "off" };
+  let busyTimer = null;
+  const saved = vscode.getState() || {};
+
+  // ---------------------------------------------------------------- tiny, safe markdown
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+  function inline(s) {
+    return s
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\n/g, "<br>");
+  }
+  function md(text) {
+    const parts = String(text || "").split(/```[a-zA-Z0-9_-]*\n?/);
+    return parts.map((p, i) => (i % 2 ? `<pre><code>${esc(p.replace(/\n$/, ""))}</code></pre>` : inline(esc(p)))).join("");
+  }
+  function tokens(n) {
+    if (n === null || n === undefined) return "unknown";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    return String(n);
+  }
+
+  // ---------------------------------------------------------------- tabs
+  function showTab(name) {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+    vscode.setState({ ...vscode.getState(), tab: name });
+    if (name === "usage") vscode.postMessage({ type: "refreshUsage" });
+    if (name === "providers") vscode.postMessage({ type: "refreshProviders" });
+  }
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+  // ---------------------------------------------------------------- chat
+  function renderMessage(m) {
+    const div = document.createElement("div");
+    div.className = "msg " + m.role;
+    div.dataset.ts = m.ts;
+    if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "…")}</pre>`;
+    else div.innerHTML = md(m.text);
+    if (m.role === "assistant" || (m.role === "error" && m.provider)) {
+      const u = m.usage || {};
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.innerHTML =
+        `<span>${esc(m.provider || "")}${m.model ? " · " + esc(m.model) : ""}</span>` +
+        (m.usage ? `<span>in ${tokens(u.input_tokens)} · out ${tokens(u.output_tokens)}</span>` : "");
+      const copy = document.createElement("button");
+      copy.className = "icon-btn";
+      copy.title = "Copy";
+      copy.textContent = "⧉";
+      copy.onclick = () => navigator.clipboard.writeText(m.text || "");
+      meta.appendChild(copy);
+      div.appendChild(meta);
+    }
+    if (m.actions && m.actions.length) {
+      const row = document.createElement("div");
+      row.className = "actions";
+      m.actions.forEach((a, i) => {
+        const b = document.createElement("button");
+        b.className = i === 0 ? "primary" : "secondary";
+        b.textContent = a.label;
+        b.onclick = () => vscode.postMessage(a.message);
+        row.appendChild(b);
+      });
+      div.appendChild(row);
+    }
+    return div;
+  }
+
+  function renderMessages() {
+    const box = $("#messages");
+    box.innerHTML = "";
+    if (!state.messages.length) {
+      const off = state.projectState === "off";
+      box.innerHTML = off
+        ? '<div class="empty">AgentForge is off for this folder.<br>Click <b>AgentForge: off</b> in the status bar to switch it on.<br><br>Claude Code and Codex keep working as usual.</div>'
+        : '<div class="empty"><b>Ask</b> reads your project without changing it.<br><b>Plan</b> splits a change across repositories.<br><b>Task</b> changes code in an isolated worktree, tested and reviewed.<br><br>Type <code>/</code> for commands.</div>';
+    }
+    state.messages.forEach((m) => box.appendChild(renderMessage(m)));
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function renderSessions() {
+    const sel = $("#session");
+    sel.innerHTML = "";
+    state.sessions.forEach((s) => {
+      const o = document.createElement("option");
+      o.value = s.id;
+      o.textContent = s.title;
+      o.selected = s.id === state.current;
+      sel.appendChild(o);
+    });
+  }
+
+  function renderProviderPicker() {
+    const sel = $("#provider");
+    const keep = sel.value || saved.provider || "auto";
+    sel.innerHTML = '<option value="auto">Auto</option>';
+    state.providers
+      .filter((p) => p.enabled && p.supported)
+      .forEach((p) => {
+        const o = document.createElement("option");
+        o.value = p.name;
+        o.textContent = p.name;
+        sel.appendChild(o);
+      });
+    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "auto";
+  }
+
+  function setBusy(on, label, since) {
+    clearInterval(busyTimer);
+    $("#status").classList.toggle("on", on);
+    $("#send").textContent = on ? "■" : "↑";
+    $("#send").title = on ? "Stop (Esc)" : "Send (Enter)";
+    if (!on) return;
+    const start = since || Date.now();
+    let i = Math.floor(Math.random() * WORDS.length);
+    const tick = () => {
+      const secs = Math.round((Date.now() - start) / 1000);
+      if (secs % 3 === 0) i = (i + 1) % WORDS.length;
+      $("#status").innerHTML = `<span class="star">✻</span> ${WORDS[i]}… <span>(${secs}s · ${esc(label || "")} · Esc to stop)</span>`;
+    };
+    tick();
+    busyTimer = setInterval(tick, 1000);
+  }
+
+  function send() {
+    if (state.busy) return vscode.postMessage({ type: "stop" });
+    const text = $("#prompt").value;
+    if (!text.trim()) return;
+    vscode.postMessage({
+      type: "send",
+      text,
+      provider: $("#provider").value,
+      mode: $("#mode").value,
+      test: $("#test").value,
+    });
+    $("#prompt").value = "";
+    autosize();
+  }
+
+  function autosize() {
+    const t = $("#prompt");
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight, 200) + "px";
+  }
+
+  $("#send").addEventListener("click", send);
+  $("#prompt").addEventListener("input", autosize);
+  $("#prompt").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.busy) vscode.postMessage({ type: "stop" });
+  });
+  $("#mode").addEventListener("change", () => {
+    $(".composer .test").classList.toggle("on", $("#mode").value === "task" && state.projectState !== "workspace");
+    vscode.setState({ ...vscode.getState(), mode: $("#mode").value });
+  });
+  $("#provider").addEventListener("change", () => vscode.setState({ ...vscode.getState(), provider: $("#provider").value }));
+  $("#session").addEventListener("change", () => vscode.postMessage({ type: "switchSession", id: $("#session").value }));
+  $("#new").addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
+  $("#delete").addEventListener("click", () => vscode.postMessage({ type: "deleteSession", id: state.current }));
+  $("#attach").addEventListener("click", () => vscode.postMessage({ type: "attach" }));
+  $("#tokens").addEventListener("click", () => showTab("usage"));
+
+  // ---------------------------------------------------------------- providers
+  function providerCard(p) {
+    const div = document.createElement("div");
+    div.className = "card";
+    let dot = "off";
+    let sub = "";
+    if (!p.supported) sub = "Unknown provider type: " + esc(p.type);
+    else if (p.kind === "http") {
+      dot = p.key_set ? "ok" : "warn";
+      sub = `${esc(p.base_url || "")} · model ${esc(p.model || "auto")} · key ${p.key_set ? "set" : "missing"} (${esc(p.api_key_env)})`;
+    } else {
+      dot = p.installed ? (p.signed_in === false ? "warn" : "ok") : "warn";
+      sub = p.installed
+        ? "Installed" + (p.signed_in === true ? " · signed in" : p.signed_in === false ? " · not signed in" : "")
+        : "Not installed on this computer";
+    }
+    if (!p.enabled) dot = "off";
+    div.innerHTML =
+      `<div class="head"><span class="dot ${dot}"></span><span class="name">${esc(p.name)}</span>` +
+      `<label class="switch"><input type="checkbox" ${p.enabled ? "checked" : ""}> on</label></div>` +
+      `<div class="sub">${sub}</div><div class="sub">role: ${esc(p.role)}${p.paid ? " · paid" : ""}</div>` +
+      `<div class="btns"></div>`;
+    div.querySelector("input").addEventListener("change", (e) =>
+      vscode.postMessage({ type: "toggleProvider", name: p.name, enabled: e.target.checked }),
+    );
+    const btns = div.querySelector(".btns");
+    const add = (label, msg, cls = "secondary") => {
+      const b = document.createElement("button");
+      b.className = cls;
+      b.textContent = label;
+      b.onclick = () => vscode.postMessage(msg);
+      btns.appendChild(b);
+      return b;
+    };
+    if (p.kind === "http") add(p.key_set ? "Change key" : "Set key", { type: "setKey", name: p.name, env: p.api_key_env }, p.key_set ? "secondary" : "primary");
+    else if (p.login_command) add(p.installed ? "Sign in" : "How to install", { type: "connect", name: p.name, type2: p.type, installed: p.installed }, p.installed ? "secondary" : "primary");
+    const t = add("Test", { type: "testProvider", name: p.name });
+    t.dataset.provider = p.name;
+    return div;
+  }
+
+  function renderProviders() {
+    const box = $("#provider-cards");
+    box.innerHTML = "";
+    if (state.projectState === "off") {
+      box.innerHTML = '<div class="empty">Switch AgentForge on for this folder to manage providers.</div>';
+      return;
+    }
+    state.providers.forEach((p) => box.appendChild(providerCard(p)));
+    renderProviderPicker();
+  }
+  $("#add-provider").addEventListener("click", () => vscode.postMessage({ type: "addProvider" }));
+  $("#refresh-providers").addEventListener("click", () => vscode.postMessage({ type: "refreshProviders" }));
+
+  // ---------------------------------------------------------------- usage
+  function renderUsage() {
+    const u = state.usage;
+    const total = u && u.total ? (u.total.input_tokens || 0) + (u.total.output_tokens || 0) : null;
+    $("#tokens").textContent = "Tokens: " + (u && u.total && u.total.input_tokens !== null ? tokens(total) : "—");
+    const box = $("#usage-body");
+    if (!u || !u.providers || !u.providers.length) {
+      box.innerHTML = '<div class="empty">No runs recorded yet.</div>';
+      return;
+    }
+    const max = Math.max(1, ...u.providers.map((p) => (p.input_tokens || 0) + (p.output_tokens || 0)));
+    let html = '<table><tr><th>Provider</th><th>Runs</th><th>In</th><th>Out</th><th>Cache</th></tr>';
+    u.providers.forEach((p) => {
+      const sum = (p.input_tokens || 0) + (p.output_tokens || 0);
+      html +=
+        `<tr><td>${esc(p.provider || "-")}${p.unmeasured_runs ? ` <span title="runs with unknown usage">(${p.unmeasured_runs}?)</span>` : ""}` +
+        `<div class="bar"><div style="width:${Math.round((100 * sum) / max)}%"></div></div></td>` +
+        `<td>${p.runs}</td><td>${tokens(p.input_tokens)}</td><td>${tokens(p.output_tokens)}</td><td>${tokens(p.cache_read_tokens)}</td></tr>`;
+    });
+    html += `<tr><th>Total</th><th></th><th>${tokens(u.total.input_tokens)}</th><th>${tokens(u.total.output_tokens)}</th><th>${tokens(u.total.cache_read_tokens)}</th></tr></table>`;
+    if (u.total.cost_usd) html += `<p class="note">API-equivalent cost reported by the CLIs: $${u.total.cost_usd.toFixed(4)} (subscriptions are not billed per token).</p>`;
+    box.innerHTML = html;
+  }
+  $("#refresh-usage").addEventListener("click", () => vscode.postMessage({ type: "refreshUsage" }));
+
+  function toast(text) {
+    const t = $("#toast");
+    t.textContent = text;
+    t.classList.add("on");
+    setTimeout(() => t.classList.remove("on"), 4000);
+  }
+
+  // ---------------------------------------------------------------- messages from the extension
+  window.addEventListener("message", (e) => {
+    const m = e.data;
+    if (m.type === "state") {
+      state = { ...state, ...m };
+      renderSessions();
+      renderMessages();
+      renderProviders();
+      renderUsage();
+      setBusy(m.busy, "");
+      $("#mode").dispatchEvent(new Event("change"));
+    } else if (m.type === "append") {
+      if (!state.messages.length) $("#messages").innerHTML = "";
+      state.messages.push(m.message);
+      $("#messages").appendChild(renderMessage(m.message));
+      $("#messages").scrollTop = $("#messages").scrollHeight;
+      if (m.message.role === "user") renderSessions();
+    } else if (m.type === "update") {
+      const el = document.querySelector(`.msg[data-ts="${m.ts}"] pre`);
+      if (el) {
+        el.textContent = m.text;
+        el.scrollTop = el.scrollHeight;
+      }
+    } else if (m.type === "busy") {
+      state.busy = m.on;
+      setBusy(m.on, m.label, m.since);
+    } else if (m.type === "providers") {
+      state.providers = m.rows || [];
+      renderProviders();
+    } else if (m.type === "providerBusy") {
+      const b = document.querySelector(`button[data-provider="${m.name}"]`);
+      if (b) b.textContent = m.on ? "Testing…" : "Test";
+    } else if (m.type === "usage") {
+      state.usage = m.data;
+      renderUsage();
+    } else if (m.type === "insert") {
+      const t = $("#prompt");
+      t.value = (t.value ? t.value + "\n\n" : "") + m.text;
+      autosize();
+      t.focus();
+    } else if (m.type === "toast") {
+      toast(m.text);
+    } else if (m.type === "showTab") {
+      showTab(m.tab);
+    }
+  });
+
+  if (saved.mode) $("#mode").value = saved.mode;
+  showTab(saved.tab || "chat");
+  vscode.postMessage({ type: "ready" });
+})();

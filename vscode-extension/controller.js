@@ -1,0 +1,305 @@
+"use strict";
+// Chat panel logic, independent of the VS Code API so it can be tested with plain Node.
+//
+// host = {
+//   run(args, { input, onData }) -> { done: Promise<{code, out}>, kill() }   // runs `python -m agentforge -C root ...`
+//   load() -> sessions state | undefined, save(state)                       // persistence
+//   post(message)                                                           // to the webview
+//   projectState() -> "off" | "on" | "workspace"
+//   writeFile(relPath, text) -> absolute path
+//   now() -> ms
+// }
+const lib = require("./lib");
+
+class ChatController {
+  constructor(host) {
+    this.host = host;
+    const saved = host.load();
+    this.state = saved && saved.sessions && saved.sessions.length ? saved : { sessions: [], current: null };
+    if (!this.state.sessions.length) this._newSession();
+    this.current = null; // running process
+    this.providers = [];
+    this.usage = null;
+  }
+
+  // ---------------------------------------------------------------- state
+  session() {
+    return this.state.sessions.find((s) => s.id === this.state.current) || this.state.sessions[0];
+  }
+
+  _newSession() {
+    const s = lib.newSession(this.host.now());
+    this.state.sessions.unshift(s);
+    this.state.sessions = this.state.sessions.slice(0, 50);
+    this.state.current = s.id;
+    return s;
+  }
+
+  _save() {
+    this.host.save(this.state);
+  }
+
+  snapshot() {
+    return {
+      type: "state",
+      projectState: this.host.projectState(),
+      sessions: this.state.sessions.map((s) => ({ id: s.id, title: s.title, created: s.created })),
+      current: this.session().id,
+      messages: this.session().messages,
+      providers: this.providers,
+      usage: this.usage,
+      busy: Boolean(this.current),
+    };
+  }
+
+  push() {
+    this.host.post(this.snapshot());
+  }
+
+  _add(message) {
+    const s = this.session();
+    const m = { ts: this.host.now(), ...message };
+    s.messages.push(m);
+    if (message.role === "user" && s.title === "New chat") s.title = lib.sessionTitle(message.text);
+    this._save();
+    this.host.post({ type: "append", message: m });
+    return m;
+  }
+
+  // ---------------------------------------------------------------- incoming messages from the webview
+  async handle(msg) {
+    switch (msg.type) {
+      case "ready":
+        this.push();
+        await this.refreshProviders();
+        await this.refreshUsage();
+        return;
+      case "send":
+        return this.send(msg.text, msg.provider || "auto", msg.mode || "ask", msg.test || "");
+      case "stop":
+        return this.stop();
+      case "newSession":
+        this._newSession();
+        this._save();
+        return this.push();
+      case "switchSession":
+        if (this.state.sessions.some((s) => s.id === msg.id)) this.state.current = msg.id;
+        this._save();
+        return this.push();
+      case "deleteSession":
+        this.state.sessions = this.state.sessions.filter((s) => s.id !== msg.id);
+        if (!this.state.sessions.length) this._newSession();
+        if (!this.state.sessions.some((s) => s.id === this.state.current)) this.state.current = this.state.sessions[0].id;
+        this._save();
+        return this.push();
+      case "refreshProviders":
+        return this.refreshProviders();
+      case "toggleProvider":
+        await this._cli(["providers", msg.enabled ? "enable" : "disable", msg.name]);
+        return this.refreshProviders();
+      case "testProvider":
+        return this.testProvider(msg.name);
+      case "refreshUsage":
+        return this.refreshUsage();
+      case "runPlan":
+        return this.runFile(msg.path, true);
+      default:
+        return undefined;
+    }
+  }
+
+  async _cli(args, opts = {}) {
+    const p = this.host.run(args, opts);
+    return p.done;
+  }
+
+  async refreshProviders() {
+    if (this.host.projectState() === "off") {
+      this.providers = [];
+    } else {
+      const res = await this._cli(["providers", "--json"]);
+      const rows = lib.parseJson(res.out);
+      this.providers = Array.isArray(rows) ? rows : [];
+    }
+    this.host.post({ type: "providers", rows: this.providers });
+  }
+
+  async refreshUsage() {
+    if (this.host.projectState() === "off") {
+      this.usage = null;
+    } else {
+      const res = await this._cli(["usage", "--json"]);
+      this.usage = lib.parseJson(res.out);
+    }
+    this.host.post({ type: "usage", data: this.usage });
+  }
+
+  async testProvider(name) {
+    this.host.post({ type: "providerBusy", name, on: true });
+    const res = await this._cli(["providers", "test", name, "--json"]);
+    const data = lib.parseJson(res.out) || { ok: false, error: res.out.trim() };
+    this.host.post({ type: "providerBusy", name, on: false });
+    this.host.post({ type: "toast", text: data.ok ? `${name}: connected` : `${name}: ${data.error || "failed"}` });
+    await this.refreshUsage();
+  }
+
+  // ---------------------------------------------------------------- sending
+  async send(text, provider, mode, test) {
+    text = String(text || "").trim();
+    if (!text || this.current) return;
+    if (this.host.projectState() === "off") {
+      this._add({ role: "system", text: "AgentForge is off for this folder. Switch it on with the status bar first." });
+      return;
+    }
+    const slash = lib.parseSlash(text);
+    if (slash) return this.slash(slash, provider, test);
+    if (mode === "plan") return this.plan(text);
+    if (mode === "task") return this.task(text, test);
+    return this.ask(text, provider);
+  }
+
+  async slash({ command, rest }, provider, test) {
+    if (command === "/help") {
+      const lines = Object.entries(lib.SLASH).map(([k, v]) => `\`${k}\` ${v}`);
+      this._add({
+        role: "system",
+        text:
+          "**Ask** sends a read-only message (the agent can read the project but not change it).\n" +
+          "**Plan** turns a request into a plan across repositories. **Task** changes code in an isolated " +
+          "worktree with tests and an independent review; nothing is merged.\n\n" +
+          lines.join("\n"),
+      });
+      return;
+    }
+    if (command === "/clear") {
+      this._newSession();
+      this._save();
+      return this.push();
+    }
+    if (command === "/usage") {
+      await this.refreshUsage();
+      return this.host.post({ type: "showTab", tab: "usage" });
+    }
+    if (command === "/providers") {
+      await this.refreshProviders();
+      return this.host.post({ type: "showTab", tab: "providers" });
+    }
+    if (command === "/status") {
+      const args = this.host.projectState() === "workspace" ? ["workspace", "status"] : ["status"];
+      return this._runShown(args, "status");
+    }
+    if (!rest) return this._add({ role: "error", text: `Usage: ${lib.SLASH[command]}` });
+    if (command === "/plan") return this.plan(rest);
+    if (command === "/task") return this.task(rest, test);
+    return this.ask(rest, provider);
+  }
+
+  _begin(label) {
+    this.host.post({ type: "busy", on: true, label, since: this.host.now() });
+  }
+
+  _end() {
+    this.current = null;
+    this.host.post({ type: "busy", on: false });
+  }
+
+  async ask(text, provider) {
+    this._add({ role: "user", text });
+    const s = this.session();
+    // "auto" keeps talking to the provider that answered last, so the conversation can continue.
+    const chosen = provider === "auto" ? s.lastProvider || "auto" : provider;
+    const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--json"];
+    if (s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
+    this._begin(chosen === "auto" ? "AgentForge" : chosen);
+    this.current = this.host.run(args, { input: text });
+    const res = await this.current.done;
+    const stopped = res.code === 130;
+    this._end();
+    const data = lib.parseJson(res.out);
+    if (stopped) return this._add({ role: "system", text: "Stopped." });
+    if (!data) return this._add({ role: "error", text: res.out.trim() || "No answer." });
+    if (!data.ok) return this._add({ role: "error", text: data.error || "The provider failed.", provider: data.provider });
+    if (data.session_id) s.providerSessions[data.provider] = data.session_id;
+    s.lastProvider = data.provider;
+    this._add({ role: "assistant", text: data.text, provider: data.provider, model: data.model, usage: data.usage });
+    await this.refreshUsage();
+  }
+
+  async plan(text) {
+    if (this.host.projectState() !== "workspace") {
+      return this._add({
+        role: "error",
+        text: "Plan needs a multi-repo workspace. Run “AgentForge: Make This Folder a Multi-Repo Workspace”.",
+      });
+    }
+    this._add({ role: "user", text, mode: "plan" });
+    this._begin("planner");
+    this.current = this.host.run(["workspace", "ask", text]);
+    const res = await this.current.done;
+    this._end();
+    const path = lib.parsePlanPath(res.out);
+    if (!path) return this._add({ role: "error", text: res.out.trim() || "Planning failed." });
+    const plan = res.out.slice(res.out.indexOf(path) + path.length).split("Nothing has run yet")[0].trim();
+    this._add({
+      role: "assistant",
+      provider: "planner",
+      text: `Plan saved to \`${path}\`. Nothing has run yet. Check it, edit it if needed, then run it.\n\n\`\`\`toml\n${plan}\n\`\`\``,
+      actions: [
+        { label: "Run this plan", message: { type: "runPlan", path } },
+        { label: "Open plan", message: { type: "openFile", path } },
+      ],
+    });
+    await this.refreshUsage();
+  }
+
+  async task(text, test) {
+    if (this.host.projectState() === "workspace") return this.plan(text);
+    let spec;
+    try {
+      spec = lib.taskToml(text, String(test || "").split(/\n|;;/), this.host.now());
+    } catch (err) {
+      return this._add({ role: "error", text: `${err.message} Fill in the test command box (for example: pytest -q).` });
+    }
+    this._add({ role: "user", text, mode: "task" });
+    const file = this.host.writeFile(`.agentforge/tasks/${spec.id}.toml`, spec.body);
+    return this.runFile(file, false);
+  }
+
+  async runFile(path, multi) {
+    if (this.current) return;
+    const args = multi ? ["workspace", "run", path] : ["run", path];
+    return this._runShown(args, multi ? "workspace run" : "task");
+  }
+
+  async _runShown(args, label) {
+    this._begin(label);
+    const live = this._add({ role: "log", text: "" });
+    this.current = this.host.run(args, {
+      onData: (chunk) => {
+        live.text += chunk;
+        this.host.post({ type: "update", ts: live.ts, text: live.text });
+      },
+    });
+    const res = await this.current.done;
+    this._end();
+    live.text = res.out;
+    this._save();
+    const ok = res.code === 0;
+    if (res.code === 130) this._add({ role: "system", text: "Stopped. Resume it later from the task list." });
+    else if (label !== "status")
+      this._add({
+        role: ok ? "system" : "error",
+        text: ok
+          ? "Verified. Review the branch `agentforge/…` and merge it yourself."
+          : "The run stopped before it was verified. The log above says why; resume it from the task list.",
+      });
+    this.host.post({ type: "refreshTasks" });
+    await this.refreshUsage();
+  }
+
+  stop() {
+    if (this.current) this.current.kill();
+  }
+}
+
+module.exports = { ChatController };
