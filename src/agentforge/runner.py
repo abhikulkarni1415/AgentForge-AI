@@ -134,12 +134,12 @@ class Runner:
             else None
         )
         if (
-            row["status"] == "needs_review"
-            and spec.require_review
+            spec.require_review
             and last_author
             and last_author["status"] == "done"
             and last_good
             and last_good == last_author["commit_sha"]
+            and (row["status"] == "needs_review" or self._pending_review(steps) is not None)
         ):
             if self._cancelled(spec):
                 return self._cancel_outcome(spec)
@@ -215,6 +215,26 @@ class Runner:
         return None, "An independent reviewer requested changes:\n" + issues
 
     # ---------------------------------------------------------------- pieces
+    @staticmethod
+    def _pending_review(steps) -> tuple[str, int] | None:
+        """(author provider, attempt) when the last attempt's author and gates finished but its review never gave a
+        verdict (the reviewer failed to run, or the run stopped during review)."""
+        last_author = next((i for i in range(len(steps) - 1, -1, -1) if steps[i]["name"] == "author"), None)
+        if last_author is None or steps[last_author]["status"] != "done":
+            return None
+        after = steps[last_author + 1 :]
+        if any(s["name"] == "external" for s in after):
+            return None
+        gate = next((s for s in reversed(after) if s["name"] == "gates" and s["status"] != "interrupted"), None)
+        if gate is None or gate["status"] != "done":
+            return None
+        review = next((s for s in reversed(after) if s["name"] == "review"), None)
+        if review is not None and review["status"] != "interrupted":
+            if review["status"] != "failed" or not (review["detail"] or "").startswith("reviewer error:"):
+                return None
+        author = steps[last_author]
+        return author["provider"], author["attempt"]
+
     def _cancelled(self, spec) -> bool:
         """`agentforge cancel` asked this task (or the workspace task it belongs to) to stop."""
         ids = [spec.id] + [t.split(":", 1)[1] for t in (spec.tags or []) if t.startswith("workspace:")]
@@ -329,11 +349,16 @@ class Runner:
             return "unavailable", f"reviewer {reviewer} failed: {res.error}"
         verdict, issues = parse_verdict(res.text, invalid="unavailable")
         note = "" if independent else " (same provider, fresh read-only session)"
+        detail = issues or verdict
+        if verdict == "unavailable":
+            detail = f"reviewer error: {issues}"
+        elif verdict == "changes" and issues:
+            detail = f"Reviewer requested changes:\n{issues}"
         self.ledger.finish_step(
             sid,
             "done" if verdict == "approve" else "failed",
             session_id=res.session_id,
-            detail=(issues or verdict) + note,
+            detail=detail + note,
         )
         return verdict, issues
 

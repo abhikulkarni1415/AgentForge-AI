@@ -6,7 +6,7 @@ import json
 
 from ..usage import Usage, from_openai_style
 from . import contract as _contract
-from .base import Adapter, RunRequest, RunResult
+from .base import LONG_PROMPT, Adapter, RunRequest, RunResult
 from .contract import EXPERIMENTAL, SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
@@ -91,8 +91,13 @@ class CodexAdapter(Adapter):
             cmd += ["--output-schema", str(schema_file(req.json_schema))]
         if req.resume_session:
             cmd += ["resume", req.resume_session]
-        cmd.append(req.prompt)
+        # A long prompt goes on stdin: `codex exec -` reads the prompt from stdin (documented). `resume` keeps the
+        # argument: its stdin handling is not documented, and a failed resume falls back to a fresh session anyway.
+        cmd.append("-" if self.stdin_text(req) is not None else req.prompt)
         return cmd
+
+    def stdin_text(self, req: RunRequest) -> str | None:
+        return req.prompt if len(req.prompt) > LONG_PROMPT and not req.resume_session else None
 
     def stream_events(self, line: str) -> list[dict]:
         line = line.strip()

@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 
 from ..usage import Usage, as_int
-from .base import Adapter, RunRequest, RunResult
+from .base import LONG_PROMPT, Adapter, RunRequest, RunResult
 from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability
+
+# The argument when the real prompt is piped on stdin (a long review prompt with its diff).
+STDIN_INSTRUCTION = "Follow the instructions given on standard input."
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -53,8 +56,13 @@ class ClaudeAdapter(Adapter):
             ),
         }
 
+    def stdin_text(self, req: RunRequest) -> str | None:
+        return req.prompt if len(req.prompt) > LONG_PROMPT else None
+
     def build_command(self, req: RunRequest) -> list[str]:
-        cmd = [self.binary, "-p", req.prompt]
+        # A long prompt (a review with its diff) goes on stdin; `claude -p` reads piped stdin with the prompt
+        # argument as the instruction (documented in the headless guide). Windows caps argv at 32,767 characters.
+        cmd = [self.binary, "-p", req.prompt if len(req.prompt) <= LONG_PROMPT else STDIN_INSTRUCTION]
         if req.on_event is not None:
             # Documented streaming mode: newline-delimited events, with token deltas.
             cmd += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]

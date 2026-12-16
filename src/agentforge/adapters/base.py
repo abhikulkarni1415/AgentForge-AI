@@ -125,6 +125,12 @@ class Adapter:
     def available(self) -> bool:
         return self.binary is None or shutil.which(self.binary) is not None
 
+    def stdin_text(self, req: RunRequest) -> str | None:
+        """Text the CLI reads on stdin (a long prompt), or None. Windows caps a command line at 32,767 characters,
+        so a prompt that carries a whole diff cannot go in argv: CreateProcess then fails with WinError 206, which
+        Python reports as FileNotFoundError ("codex.EXE not found"), as seen on the owner's machine."""
+        return None
+
     def build_command(self, req: RunRequest) -> list[str]:
         raise NotImplementedError
 
@@ -201,6 +207,7 @@ class Adapter:
         cmd[0] = shutil.which(cmd[0]) or cmd[0]
         if req.on_event is not None:
             return self._run_streaming(cmd, req)
+        feed = self.stdin_text(req)
         try:
             proc = subprocess.run(
                 cmd,
@@ -212,10 +219,10 @@ class Adapter:
                 encoding="utf-8",
                 errors="replace",
                 timeout=req.timeout_s,
-                stdin=subprocess.DEVNULL,
+                **({"input": feed} if feed is not None else {"stdin": subprocess.DEVNULL}),
             )
-        except FileNotFoundError:
-            return RunResult(False, error=f"{cmd[0]} not found on PATH", error_kind="failed")
+        except (FileNotFoundError, OSError) as exc:
+            return RunResult(False, error=_start_error(cmd, exc), error_kind="failed")
         except subprocess.TimeoutExpired as exc:
             out = exc.stdout if isinstance(exc.stdout, str) else ""
             return RunResult(False, error=f"timed out after {req.timeout_s}s", error_kind="timeout", raw=out)
@@ -226,6 +233,7 @@ class Adapter:
 
     def _run_streaming(self, cmd: list[str], req: RunRequest) -> RunResult:
         """Same as run(), but reads stdout line by line and reports progress through req.on_event."""
+        feed = self.stdin_text(req)
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -233,15 +241,25 @@ class Adapter:
                 env=self.env(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if feed is not None else subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
                 start_new_session=os.name != "nt",
             )
-        except FileNotFoundError:
-            return RunResult(False, error=f"{cmd[0]} not found on PATH", error_kind="failed")
+        except (FileNotFoundError, OSError) as exc:
+            return RunResult(False, error=_start_error(cmd, exc), error_kind="failed")
+        if feed is not None:
+
+            def _feed():
+                try:
+                    proc.stdin.write(feed)
+                    proc.stdin.close()
+                except (OSError, ValueError):  # the CLI exited early; its own error says why
+                    pass
+
+            threading.Thread(target=_feed, daemon=True).start()
         err_chunks: list[str] = []
         reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
         reader.start()
@@ -282,6 +300,19 @@ class Adapter:
             result.error_kind = classify(f"{result.error}\n{stderr}\n{stdout[-2000:]}")
         result.timings = {**timings, "total": round(time.monotonic() - t0, 2)}
         return result
+
+
+# A prompt longer than this goes on stdin, far below the 32,767-character Windows command-line limit.
+LONG_PROMPT = 8000
+
+
+def _start_error(cmd: list[str], exc: OSError) -> str:
+    """Why a CLI could not start, without blaming PATH when the binary exists."""
+    if getattr(exc, "winerror", None) == 206 or sum(len(a) + 3 for a in cmd) > 32000:
+        return f"could not start {cmd[0]}: the command line is too long for Windows ({exc})"
+    if shutil.which(cmd[0]) is None and not Path(cmd[0]).exists():
+        return f"{cmd[0]} not found on PATH"
+    return f"could not start {cmd[0]}: {exc}"
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
