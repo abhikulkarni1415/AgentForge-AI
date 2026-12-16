@@ -314,12 +314,11 @@ class ChatViewProvider {
     <div id="status"></div>
     <div class="composer">
       <textarea id="prompt" rows="2" placeholder="Ask AgentForge…  (Enter to send, Shift+Enter for a new line, / for commands)"></textarea>
-      <div class="test"><input id="test" placeholder="Test command (optional). Empty: the project\u2019s own tests, or review only"></div>
       <div class="row">
         <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
         <select id="mode" title="Mode">
+          <option value="auto">Auto · answer or change files</option>
           <option value="ask">Ask · read-only</option>
-          <option value="auto">Auto · answer or change + apply</option>
           <option value="plan">Plan · across repos</option>
           <option value="task">Task · isolated worktree</option>
         </select>
