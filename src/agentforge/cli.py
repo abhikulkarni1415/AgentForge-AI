@@ -438,6 +438,10 @@ def cmd_artifact(args) -> int:
             f"created {out['path']} ({out['format']}, {out['bytes']} bytes) on branch {out['branch']}; "
             f"apply it with: agentforge apply {out['task_id']} --yes"
         )
+        if out.get("csv_cells_neutralized"):
+            msg += (
+                f"\n  note: {out['csv_cells_neutralized']} CSV cell(s) that would run as formulas were prefixed with '"
+            )
     else:
         msg = f"error: {out['error']}"
     _emit(out, args.json, msg)

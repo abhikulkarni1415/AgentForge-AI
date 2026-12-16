@@ -12,6 +12,10 @@ The fast path keeps every safety property that matters for a new file and drops 
   (no overwrite: changing an existing file is a Task, which edits it in place instead of regenerating it);
 - the content is validated for its format (UTF-8, size limit, JSON parses, CSV rows are consistent) and scanned
   for secrets before it is committed, and read back after the commit;
+- CSV cells that a spreadsheet would run as a formula (starting with = + - @, tab or carriage return, except plain
+  numbers) are neutralized with a leading apostrophe, and the handoff says how many;
+- HTML with active content (script, iframe, object, embed, on* event handlers, javascript: URLs) is refused unless
+  the project sets `[artifact] allow_html_scripts = true`;
 - `write` uses content the user supplied and makes no provider call; `generate` makes exactly one read-only,
   tool-less provider call that sees only the user's instructions (no repository text), then writes locally.
 
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import html.parser
 import io
 import json
 import re
@@ -64,6 +69,7 @@ class ArtifactResult:
     provider_calls: int = 0
     timings: dict = field(default_factory=dict)
     error: str | None = None
+    csv_cells_neutralized: int = 0
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -109,7 +115,73 @@ def check_path(root: Path, rel: str, state_dir: Path) -> str:
     return norm
 
 
-def validate(fmt: str, content: str) -> str | None:
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_PLAIN_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+
+
+def _risky_cell(cell: str) -> bool:
+    return cell.startswith(_FORMULA_START) and not _PLAIN_NUMBER.match(cell.strip())
+
+
+def neutralize_csv(content: str) -> tuple[str, int]:
+    """Prefix cells a spreadsheet would treat as a formula with an apostrophe (CSV/formula injection).
+
+    Returns the (possibly rewritten) content and how many cells changed. Content without risky cells is returned
+    unchanged, byte for byte. Plain numbers such as -5 or +3.2 are data, not formulas, and stay as they are.
+    """
+    try:
+        rows = list(csv.reader(io.StringIO(content)))
+    except csv.Error:
+        return content, 0  # validate() reports the parse error
+    changed = 0
+    for row in rows:
+        for i, cell in enumerate(row):
+            if _risky_cell(cell):
+                row[i] = "'" + cell
+                changed += 1
+    if not changed:
+        return content, 0
+    out = io.StringIO()
+    csv.writer(out, lineterminator="\r\n" if "\r\n" in content else "\n").writerows(rows)
+    return out.getvalue(), changed
+
+
+_ACTIVE_TAGS = {"script", "iframe", "object", "embed", "frame", "frameset", "applet", "base"}
+_URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href", "data", "srcdoc"}
+
+
+class _ActiveContent(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _ACTIVE_TAGS:
+            self.found.append(f"<{tag}>")
+        for name, value in attrs:
+            if name.startswith("on"):
+                self.found.append(f"{name}= handler on <{tag}>")
+            elif (
+                name in _URL_ATTRS
+                and value
+                and re.sub(r"[\s\x00-\x1f]", "", value).lower().startswith(("javascript:", "vbscript:"))
+            ):
+                self.found.append(f"script URL in {name} on <{tag}>")
+            elif tag == "meta" and name == "http-equiv" and (value or "").lower() == "refresh":
+                self.found.append("<meta http-equiv=refresh>")
+
+    handle_startendtag = handle_starttag
+
+
+def html_active_content(content: str) -> list[str]:
+    """Active content found in an HTML document (empty when there is none)."""
+    p = _ActiveContent()
+    p.feed(content)
+    p.close()
+    return sorted(set(p.found))
+
+
+def validate(fmt: str, content: str, allow_html_scripts: bool = False) -> str | None:
     """None when `content` is a valid file of format `fmt`, else the reason."""
     if not isinstance(content, str):
         return "content must be text"
@@ -133,8 +205,18 @@ def validate(fmt: str, content: str) -> str | None:
         widths = {len(r) for r in rows}
         if len(widths) > 1:
             return f"CSV rows have different column counts: {sorted(widths)}"
-    elif fmt == "html" and "<" not in content:
-        return "HTML content has no tags"
+        risky = sum(_risky_cell(c) for r in rows for c in r)
+        if risky:
+            return f"CSV has {risky} cell(s) a spreadsheet would run as a formula; neutralize them first"
+    elif fmt == "html":
+        if "<" not in content:
+            return "HTML content has no tags"
+        active = [] if allow_html_scripts else html_active_content(content)
+        if active:
+            return (
+                "HTML has active content (" + ", ".join(active[:5]) + "); remove it, or set "
+                "[artifact] allow_html_scripts = true for this project"
+            )
     return None
 
 
@@ -157,7 +239,11 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
     root = Path(config.root)
     norm = check_path(root, rel, config.state_dir)
     fmt = format_for(norm)
-    why = validate(fmt, content)
+    allow_scripts = bool(config.table("artifact").get("allow_html_scripts", False))
+    neutralized = 0
+    if fmt == "csv":
+        content, neutralized = neutralize_csv(content)
+    why = validate(fmt, content, allow_scripts)
     if why:
         raise ArtifactError(why)
     t_val = time.perf_counter()
@@ -189,7 +275,7 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
         scan = G.secret_scan(ws.diff(base, max_chars=MAX_BYTES * 2)) if config.secret_scan else None
         scope = G.scope_gate([f for f in files if f != norm])
         back = dest.read_bytes()
-        same = back == content.encode("utf-8") and validate(fmt, back.decode("utf-8")) is None
+        same = back == content.encode("utf-8") and validate(fmt, back.decode("utf-8"), allow_scripts) is None
         checks = [r for r in (scope, scan) if r is not None]
         for r in checks:
             ledger.record_gate(tid, step, r.name, r.command, r.exit_code, r.output, r.seconds)
@@ -205,8 +291,22 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
             f"awaiting the owner's apply.\nSource: {source}. Not reviewed by a second provider: a new {fmt} "
             "file is checked by format validation and the secret scan.\n"
         )
+        if neutralized:
+            body += (
+                f"CSV safety: {neutralized} cell(s) that a spreadsheet would run as a formula were prefixed "
+                "with an apostrophe.\n"
+            )
         ledger.add_handoff(tid, commit, files, body)
-        ledger.event(tid, "artifact.created", path=norm, format=fmt, bytes=len(back), sha256=digest, source=source)
+        ledger.event(
+            tid,
+            "artifact.created",
+            path=norm,
+            format=fmt,
+            bytes=len(back),
+            sha256=digest,
+            source=source,
+            csv_cells_neutralized=neutralized,
+        )
         ledger.update_task(tid, status="awaiting_approval")
     except ArtifactError:
         raise
@@ -230,6 +330,7 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
             "checks": round(t_end - t_write, 4),
             "total": round(t_end - t0, 4),
         },
+        csv_cells_neutralized=neutralized,
     )
 
 
@@ -241,7 +342,8 @@ def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
             "Reply with the file content only, inside one fenced code block. No explanation before or after.",
             {
                 "json": "The content must be valid JSON.",
-                "csv": "Use a header row and the same number of columns in every row.",
+                "csv": "Use a header row and the same number of columns in every row. No spreadsheet formulas.",
+                "html": "A self-contained static page: no <script>, no event handlers, no iframes.",
             }.get(fmt, ""),
         ]
     ).strip()

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .gates import SECRET_PATTERNS
+from .sqlite_open import is_corruption, open_with_retry
 from .workspace import GitError, git
 
 INDEX_VERSION = 1
@@ -257,19 +258,26 @@ class Index:
         self.policy = policy or Policy()
         self.recovered = False
         try:
-            self._open()
-        except sqlite3.DatabaseError:
+            open_with_retry(self._open, self._close_quietly)
+        except sqlite3.DatabaseError as exc:
+            if not is_corruption(exc):
+                raise
             # A corrupted index is only a cache: keep the bad file for inspection and start a fresh one.
             self.db.close()
             self.path.replace(self.path.with_name(self.path.name + f".corrupt-{int(time.time())}"))
             for extra in ("-wal", "-shm"):
                 Path(str(self.path) + extra).unlink(missing_ok=True)
-            self._open()
+            open_with_retry(self._open, self._close_quietly)
             self.recovered = True
         ver = self.db.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
         if ver is not None and int(ver[0]) != INDEX_VERSION:
             self.clear()
         self._set_meta()
+
+    def _close_quietly(self) -> None:
+        db = getattr(self, "db", None)
+        if db is not None:
+            db.close()
 
     def _open(self) -> None:
         self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)

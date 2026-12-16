@@ -36,6 +36,8 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .sqlite_open import is_corruption, open_with_retry
+
 GRAPH_SCHEMA_VERSION = 1
 
 NODE_TYPES = {
@@ -183,8 +185,10 @@ class KnowledgeGraph:
         self.edge_types = set(EDGE_TYPES) | set(extra_edge_types)
         self.recovered = False
         try:
-            self._open()
-        except sqlite3.DatabaseError:
+            open_with_retry(self._open, self._close_quietly)
+        except sqlite3.DatabaseError as exc:
+            if not is_corruption(exc):
+                raise
             # Corrupted storage: keep the file for inspection and start empty; `graph rebuild` re-extracts.
             try:
                 self.db.close()
@@ -193,7 +197,7 @@ class KnowledgeGraph:
             self.path.replace(self.path.with_name(self.path.name + f".corrupt-{int(time.time())}"))
             for extra in ("-wal", "-shm"):
                 Path(str(self.path) + extra).unlink(missing_ok=True)
-            self._open()
+            open_with_retry(self._open, self._close_quietly)
             self.recovered = True
         ver = self.meta("schema_version")
         if ver is not None and int(ver) != GRAPH_SCHEMA_VERSION:
@@ -207,6 +211,11 @@ class KnowledgeGraph:
             nt |= set(p.entity_types)
             et |= set(p.relation_types)
         return cls(config.state_dir / "graph.sqlite3", nt, et)
+
+    def _close_quietly(self) -> None:
+        db = getattr(self, "db", None)
+        if db is not None:
+            db.close()
 
     def _open(self) -> None:
         self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30, check_same_thread=False)
