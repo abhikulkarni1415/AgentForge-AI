@@ -330,6 +330,19 @@ def cmd_m4_eval(args) -> int:
     return 0 if res["passed"] == res["total"] else 1
 
 
+def _clean(fn):
+    """Report the engine's refusals (unknown id, wrong stage, not allowed) as one line instead of a traceback."""
+
+    def run(args) -> int:
+        try:
+            return fn(args)
+        except (ValueError, PermissionError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+    return run
+
+
 def register(sub) -> None:
     def p(name, help_, fn, actions=None):
         x = sub.add_parser(name, help=help_)
@@ -337,7 +350,7 @@ def register(sub) -> None:
             x.add_argument("action", choices=actions)
             x.add_argument("args", nargs="*")
         x.add_argument("--yes", action="store_true", help="confirm an owner action")
-        x.set_defaults(fn=fn)
+        x.set_defaults(fn=_clean(fn))
         return x
 
     le = p("learn", "experience learning: status, sync, record, list, show, feedback, correct, delete, export, "

@@ -283,3 +283,87 @@ function versionAtLeast(version, min = MIN_CLI) {
 }
 
 Object.assign(module.exports, { MIN_CLI, versionAtLeast });
+
+// ---------------------------------------------------------------- Nexora M2-M4 menu
+// Every entry maps to one `agentforge` CLI command. None of them calls a model provider: provider calls stay in
+// the chat panel and in tasks, where the ledger and budgets apply. `input` asks the owner for a value first;
+// `owner: true` marks an owner action, which the CLI only accepts with --yes, so the extension asks for an
+// explicit confirmation before adding it.
+const NEXORA_ACTIONS = [
+  // M2 intelligent core
+  { group: "M2 · Core", id: "runtime", label: "Runtime info", detail: "Version, commit and enabled stages", args: ["runtime"] },
+  { group: "M2 · Core", id: "route", label: "Explain routing", detail: "Which provider, model and effort a request would use (no call)", args: ["route"], input: { prompt: "Describe the request", placeholder: "fix the login bug" } },
+  { group: "M2 · Core", id: "models", label: "Model registry", detail: "List known models", args: ["models", "list"] },
+  { group: "M2 · Core", id: "profiles", label: "Model profiles", detail: "Success and cost per model from the ledger", args: ["benchmark", "profiles"] },
+  { group: "M2 · Core", id: "index-status", label: "Index status", detail: "Local repository index", args: ["index", "status"] },
+  { group: "M2 · Core", id: "index-update", label: "Update index", detail: "Re-index changed files (local, no call)", args: ["index", "update"] },
+  { group: "M2 · Core", id: "index-search", label: "Search index", detail: "Find code in the local index", args: ["index", "search"], input: { prompt: "Search for", placeholder: "parse_config" }, inputSpread: true },
+  { group: "M2 · Core", id: "context", label: "Context status", detail: "Context size and compaction state", args: ["context", "status"] },
+  { group: "M2 · Core", id: "memory", label: "Recall memory", detail: "Search project memory", args: ["memory", "recall"], input: { prompt: "Recall about", placeholder: "database" }, inputSpread: true },
+  // M3 knowledge core
+  { group: "M3 · Knowledge", id: "graph-status", label: "Knowledge graph status", args: ["graph", "status"] },
+  { group: "M3 · Knowledge", id: "graph-update", label: "Update knowledge graph", detail: "Local, no call", args: ["graph", "update"] },
+  { group: "M3 · Knowledge", id: "graph-query", label: "Query knowledge graph", args: ["graph", "query"], input: { prompt: "Query", placeholder: "UserService" }, inputSpread: true },
+  { group: "M3 · Knowledge", id: "impact", label: "Impact analysis", detail: "What a change to a symbol, file, endpoint or table affects", args: ["impact"], input: { prompt: "Symbol, file, endpoint or table", placeholder: "src/app/auth.py" } },
+  { group: "M3 · Knowledge", id: "xrepo", label: "Cross-repository status", detail: "Multi-repo workspaces only", args: ["xrepo", "status"] },
+  { group: "M3 · Knowledge", id: "plan", label: "Plan a request", detail: "Evidence, impact, skill, workflow and agents (no call)", args: ["plan"], input: { prompt: "Request", placeholder: "add rate limiting to the API" }, inputSpread: true },
+  { group: "M3 · Knowledge", id: "agents", label: "Agents", args: ["agents", "list"] },
+  { group: "M3 · Knowledge", id: "skills", label: "Skills", args: ["skills", "list"] },
+  { group: "M3 · Knowledge", id: "workflows", label: "Workflows", args: ["workflow", "list"] },
+  { group: "M3 · Knowledge", id: "connectors", label: "Connectors health", args: ["connectors", "health"] },
+  { group: "M3 · Knowledge", id: "plugins", label: "Domain plugins", args: ["plugins", "list"] },
+  { group: "M3 · Knowledge", id: "knowledge", label: "Knowledge report", args: ["knowledge", "report"] },
+  { group: "M3 · Knowledge", id: "m3-eval", label: "M3 evaluation", detail: "Fixture checks (no call)", args: ["m3-eval"] },
+  // M4 adaptive intelligence
+  { group: "M4 · Adaptive", id: "learn-status", label: "Learning status", args: ["learn", "status"] },
+  { group: "M4 · Adaptive", id: "learn-sync", label: "Record finished tasks as experience", detail: "learn sync", args: ["learn", "sync"] },
+  { group: "M4 · Adaptive", id: "learn-list", label: "Experience records", args: ["learn", "list"] },
+  { group: "M4 · Adaptive", id: "outcome", label: "Task outcome", detail: "Evaluate one task", args: ["outcome"], input: { prompt: "Task id", placeholder: "fix-login" } },
+  { group: "M4 · Adaptive", id: "failures", label: "Repeated failures", args: ["failures"] },
+  { group: "M4 · Adaptive", id: "rec-routing", label: "Routing recommendation", args: ["recommend", "routing"] },
+  { group: "M4 · Adaptive", id: "rec-profiles", label: "Provider profiles", args: ["recommend", "profiles"] },
+  { group: "M4 · Adaptive", id: "rec-retrieval", label: "Retrieval recommendation", args: ["recommend", "retrieval"] },
+  { group: "M4 · Adaptive", id: "rec-workflow", label: "Workflow recommendation", args: ["recommend", "workflow"] },
+  { group: "M4 · Adaptive", id: "rec-skills", label: "Skill recommendation", args: ["recommend", "skills"] },
+  { group: "M4 · Adaptive", id: "adapt", label: "Adaptive plan", detail: "How learning would change a request (no call)", args: ["adapt"], input: { prompt: "Request", placeholder: "fix the flaky test" }, inputSpread: true },
+  { group: "M4 · Adaptive", id: "policies", label: "Policies", args: ["policy", "list"] },
+  { group: "M4 · Adaptive", id: "policy-history", label: "Policy history", args: ["policy", "history"] },
+  { group: "M4 · Adaptive", id: "experiments", label: "Experiments", args: ["experiment", "list"] },
+  { group: "M4 · Adaptive", id: "evolve", label: "Evolution proposals", args: ["evolve", "list"] },
+  { group: "M4 · Adaptive", id: "evolve-suggest", label: "Suggest improvements", detail: "From the evidence (proposals only)", args: ["evolve", "suggest"] },
+  { group: "M4 · Adaptive", id: "cap-diff", label: "Capability changes", detail: "What is new or gone since the last scan", args: ["capabilities", "diff"] },
+  { group: "M4 · Adaptive", id: "cap-health", label: "Capability health", args: ["capabilities", "health"] },
+  { group: "M4 · Adaptive", id: "schedule", label: "Scheduler status", args: ["schedule", "status"] },
+  { group: "M4 · Adaptive", id: "schedule-audit", label: "Scheduler audit", args: ["schedule", "audit"] },
+  { group: "M4 · Adaptive", id: "m4-eval", label: "M4 evaluation", detail: "13 checks on synthetic data (no call)", args: ["m4-eval"] },
+  // Owner actions (the CLI refuses them without --yes)
+  { group: "Owner actions", id: "policy-approve", label: "Approve a policy", args: ["policy", "approve"], input: { prompt: "Policy id", placeholder: "p-…" }, owner: true },
+  { group: "Owner actions", id: "policy-activate", label: "Activate a policy", args: ["policy", "activate"], input: { prompt: "Policy id", placeholder: "p-…" }, owner: true },
+  { group: "Owner actions", id: "policy-suspend", label: "Suspend a policy", args: ["policy", "suspend"], input: { prompt: "Policy id", placeholder: "p-…" }, owner: true },
+  { group: "Owner actions", id: "policy-rollback", label: "Roll back a policy", args: ["policy", "rollback"], input: { prompt: "Policy id", placeholder: "p-…" }, owner: true },
+  { group: "Owner actions", id: "learn-enable", label: "Switch learning on", detail: "Needed for recommendations and learn sync", args: ["learn", "enable"], owner: true },
+  { group: "Owner actions", id: "learn-disable", label: "Switch learning off", args: ["learn", "disable"], owner: true },
+  { group: "Owner actions", id: "learn-freeze", label: "Freeze learning", detail: "Stop all adaptive changes", args: ["learn", "freeze"], owner: true },
+  { group: "Owner actions", id: "learn-unfreeze", label: "Unfreeze learning", args: ["learn", "unfreeze"], owner: true },
+];
+
+// The argv for one menu entry. `value` is the owner's input (if the entry asks for one); `confirmed` adds --yes
+// to an owner action. Returns null when a required input is missing.
+function nexoraArgs(action, value, confirmed = false) {
+  const args = [...action.args];
+  if (action.input) {
+    const v = String(value || "").trim();
+    if (!v) return null;
+    if (action.inputSpread) args.push(...v.split(/\s+/));
+    else args.push(v);
+  }
+  if (action.owner && confirmed) args.push("--yes");
+  return args;
+}
+
+// True when the installed CLI is older than the Nexora commands (argparse says "invalid choice").
+function missingNexora(out) {
+  return /invalid choice/.test(String(out || ""));
+}
+
+Object.assign(module.exports, { NEXORA_ACTIONS, nexoraArgs, missingNexora });

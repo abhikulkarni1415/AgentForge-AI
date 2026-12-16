@@ -145,13 +145,14 @@ async function toggle() {
   } else {
     const actions =
       state === "workspace"
-        ? ["Plan a change across repositories", "Run task file", "Show tasks"]
-        : ["Switch off (restore files)", "Run task file", "Show tasks"];
+        ? ["Plan a change across repositories", "Run task file", "Show tasks", "Nexora commands"]
+        : ["Switch off (restore files)", "Run task file", "Show tasks", "Nexora commands"];
     const pick = await vscode.window.showQuickPick(actions, { placeHolder: `AgentForge is ${state}` });
     if (!pick) return;
     if (pick.startsWith("Switch off")) await cli(["disable"], { show: true });
     else if (pick.startsWith("Plan")) return ask();
     else if (pick.startsWith("Run")) return runTask();
+    else if (pick.startsWith("Nexora")) return nexora();
     else vscode.commands.executeCommand("agentforgeTasks.focus");
   }
   updateStatusBar();
@@ -279,6 +280,56 @@ async function setupMcp() {
   await cli(pick.id === "write" ? ["mcp", "config", "--write"] : ["mcp", "config"], { show: true });
 }
 
+// ---------------------------------------------------------------- Nexora M2-M4 menu
+// One searchable list of the Nexora engine commands (routing, knowledge, learning, policies). None of them
+// calls a model provider. Owner actions ask for a modal confirmation before --yes is passed.
+async function nexora(id) {
+  if (!root()) return vscode.window.showWarningMessage("Open a folder first.");
+  let action = id && lib.NEXORA_ACTIONS.find((a) => a.id === id);
+  if (!action) {
+    const items = [];
+    let group;
+    for (const a of lib.NEXORA_ACTIONS) {
+      if (a.group !== group) {
+        group = a.group;
+        items.push({ label: group, kind: vscode.QuickPickItemKind.Separator });
+      }
+      items.push({ label: a.label, description: a.args.join(" "), detail: a.detail, action: a });
+    }
+    const pick = await vscode.window.showQuickPick(items, {
+      placeHolder: "Nexora: pick a command (none of these calls a model provider)",
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!pick) return;
+    action = pick.action;
+  }
+  let value;
+  if (action.input) {
+    value = await vscode.window.showInputBox({ prompt: action.input.prompt, placeHolder: action.input.placeholder });
+    if (!value || !value.trim()) return;
+  }
+  let confirmed = false;
+  if (action.owner) {
+    const ok = await vscode.window.showWarningMessage(
+      `Owner action: ${action.label}${value ? ` (${value.trim()})` : ""}. Only you should confirm this.`,
+      { modal: true },
+      "Confirm",
+    );
+    if (ok !== "Confirm") return;
+    confirmed = true;
+  }
+  const res = await cli(lib.nexoraArgs(action, value, confirmed), { show: true });
+  if (lib.missingNexora(res.out)) {
+    vscode.window.showWarningMessage(
+      "Your AgentForge Python package has no Nexora commands. In your AgentForge folder run: " +
+        "git checkout feature/nexora-m4-adaptive-core, git pull, pip install -e .",
+    );
+  } else if (res.code !== 0) {
+    vscode.window.showWarningMessage(`Nexora: ${action.label} did not finish. See the AgentForge output.`);
+  }
+}
+
 function activate(context) {
   output = vscode.window.createOutputChannel("AgentForge");
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
@@ -295,6 +346,10 @@ function activate(context) {
   reg("agentforge.openWorktree", openWorktree);
   reg("agentforge.doctor", () => cli(["doctor"], { show: true }));
   reg("agentforge.setupMcp", setupMcp);
+  reg("agentforge.nexora", (id) => nexora(typeof id === "string" ? id : undefined));
+  reg("agentforge.nexoraRecommend", () => nexora("rec-routing"));
+  reg("agentforge.nexoraLearning", () => nexora("learn-status"));
+  reg("agentforge.nexoraImpact", () => nexora("impact"));
   panel = new ChatViewProvider(context, {
     root,
     python,

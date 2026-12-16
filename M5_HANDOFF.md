@@ -34,6 +34,7 @@ Items added by the M1-M4 status review:
 | 27 | Experience is not captured automatically | `learn sync` is manual | cli, experience | Record after `run`/`ask` when learning is on | Complete learning data | Double recording (unique key prevents it) | rows vs tasks | P2 |
 | 28 | Duplicated modules | NEXORA_CORE_STATUS §10 | skills/skill_engine, handoff forms, planners, eval harnesses, CLIs | Consolidate behind stable interfaces, one at a time | Less code, fewer divergences | Compatibility | Full regression unchanged | P3 |
 | 29 | Pending verification debt | M1 gate #11, M2 fix review, FreeLLMAPI never live, agy terms | adapters | Close with approved calls; keep agy blocked until the terms allow unattended use | Trustworthy provider table | Spending calls | PROVIDERS.md statuses | P1 |
+| 30 | VS Code extension: M2–M4 commands are a command-palette menu only (added in 0.5.0, output panel text) | extension 0.5.0 | vscode-extension | Webview views for recommendations, policies and knowledge instead of output text | Easier review of learning results | Owner-only actions must keep the confirmation | Node tests + manual VSIX check | P2 |
 
 ## Rules that carry over
 Stdlib-only core; no paid fallback without `allow_paid`; no self-approval; data sharing before preference; unknown

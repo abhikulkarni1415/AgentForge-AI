@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -86,6 +86,27 @@
         "category": "AgentForge"
       },
       {
+        "command": "agentforge.nexora",
+        "title": "Nexora Commands (Routing, Knowledge, Learning, Policies)",
+        "category": "AgentForge",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "agentforge.nexoraRecommend",
+        "title": "Nexora: Routing Recommendation",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.nexoraLearning",
+        "title": "Nexora: Learning Status",
+        "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.nexoraImpact",
+        "title": "Nexora: Impact Analysis",
+        "category": "AgentForge"
+      },
+      {
         "command": "agentforge.setupMcp",
         "title": "Connect to Claude Code / Codex (MCP)",
         "category": "AgentForge"
@@ -115,6 +136,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "agentforge.nexora",
+          "when": "view == agentforgeTasks",
+          "group": "navigation"
+        },
         {
           "command": "agentforge.openChat",
           "when": "view == agentforgeTasks",

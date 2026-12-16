@@ -183,3 +183,17 @@ def test_f12_misc(env):
     assert p.status == "draft"
     add_task(led, "t")
     assert from_task(led, cfg, "t").outcome == "verified_success"
+
+
+def test_m4_cli_reports_unknown_ids_without_traceback(tmp_path, capsys):
+    import argparse
+
+    from agentforge import cli_m4
+
+    def boom(args):
+        raise cli_m4.sys.modules["agentforge.policy_registry"].PolicyError("no policy p-x in this project")
+
+    import agentforge.policy_registry  # noqa: F401
+
+    assert cli_m4._clean(boom)(argparse.Namespace()) == 1
+    assert "error: no policy p-x in this project" in capsys.readouterr().err

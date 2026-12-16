@@ -166,3 +166,33 @@ test("CLI version check", () => {
   assert.ok(!lib.versionAtLeast("0.1.0.dev0"));
   assert.ok(!lib.versionAtLeast(""));
 });
+
+// ---------------------------------------------------------------- Nexora M2-M4 menu
+test("nexora menu: unique ids, every group known, no provider-calling commands", () => {
+  const ids = lib.NEXORA_ACTIONS.map((a) => a.id);
+  assert.strictEqual(new Set(ids).size, ids.length);
+  const groups = new Set(lib.NEXORA_ACTIONS.map((a) => a.group));
+  assert.deepStrictEqual([...groups], ["M2 · Core", "M3 · Knowledge", "M4 · Adaptive", "Owner actions"]);
+  for (const a of lib.NEXORA_ACTIONS) {
+    const cmd = a.args.join(" ");
+    for (const banned of ["ask", "chat", "run", "eval live", "benchmark run", "workflow run", "connectors call",
+      "experiment approve-live", "models refresh"]) {
+      assert.ok(!(cmd === banned || cmd.startsWith(`${banned} `)), `${a.id} must not call a provider: ${cmd}`);
+    }
+    assert.ok(!a.args.includes("--yes"), `${a.id} must not carry --yes by itself`);
+  }
+});
+
+test("nexora args: input handling and owner confirmation", () => {
+  const by = (id) => lib.NEXORA_ACTIONS.find((a) => a.id === id);
+  assert.deepStrictEqual(lib.nexoraArgs(by("learn-status")), ["learn", "status"]);
+  assert.deepStrictEqual(lib.nexoraArgs(by("route"), " fix the login bug "), ["route", "fix the login bug"]);
+  assert.deepStrictEqual(lib.nexoraArgs(by("plan"), "add  rate limit"), ["plan", "add", "rate", "limit"]);
+  assert.deepStrictEqual(lib.nexoraArgs(by("impact"), "src/a b.py"), ["impact", "src/a b.py"]);
+  assert.strictEqual(lib.nexoraArgs(by("impact"), "  "), null);
+  assert.deepStrictEqual(lib.nexoraArgs(by("policy-approve"), "p-1"), ["policy", "approve", "p-1"]);
+  assert.deepStrictEqual(lib.nexoraArgs(by("policy-approve"), "p-1", true), ["policy", "approve", "p-1", "--yes"]);
+  assert.deepStrictEqual(lib.nexoraArgs(by("learn-status"), undefined, true), ["learn", "status"]);
+  assert.ok(lib.missingNexora("agentforge: error: argument cmd: invalid choice: 'learn'"));
+  assert.ok(!lib.missingNexora("ok"));
+});

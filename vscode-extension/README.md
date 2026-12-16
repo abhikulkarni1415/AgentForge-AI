@@ -114,9 +114,30 @@ What you can do:
 | Show Task Details | Prints the steps of a task (also by clicking it in the list) |
 | Open Worktree in New Window | Opens the isolated copy a task worked in, to read its changes |
 | Check Providers (Doctor) | Checks that Claude Code, Codex, Antigravity and FreeLLMAPI are installed |
+| Nexora Commands (Routing, Knowledge, Learning, Policies) | One searchable list of the Nexora M2–M4 engine commands (see below). Also the 💡 button on the Tasks view and "Nexora commands" in the status bar menu |
+| Nexora: Routing Recommendation / Learning Status / Impact Analysis | Shortcuts to the most used Nexora commands |
 | Connect to Claude Code / Codex (MCP) | Lets the Claude Code and Codex chat panels use AgentForge tools ([guide](../docs/MCP.md)) |
 
 All command output appears in the **AgentForge** output panel (View → Output → AgentForge).
+
+### 4. Nexora M2–M4 commands
+
+**AgentForge: Nexora Commands** lists the Nexora engine commands in four groups. Pick one; if it needs a value
+(a request, a file, a task or policy id) an input box asks for it. The result is printed in the AgentForge output
+panel. None of these commands calls a model provider, so they use no subscription quota.
+
+| Group | Commands |
+| --- | --- |
+| M2 · Core | Runtime info, Explain routing, Model registry, Model profiles, Index status / update / search, Context status, Recall memory |
+| M3 · Knowledge | Knowledge graph status / update / query, Impact analysis, Cross-repository status (workspaces), Plan a request, Agents, Skills, Workflows, Connectors health, Domain plugins, Knowledge report, M3 evaluation |
+| M4 · Adaptive | Learning status, Record finished tasks as experience, Experience records, Task outcome, Repeated failures, Routing / provider / retrieval / workflow / skill recommendations, Adaptive plan, Policies and policy history, Experiments, Evolution proposals and suggestions, Capability changes and health, Scheduler status and audit, M4 evaluation |
+| Owner actions | Switch learning on/off, Freeze/unfreeze learning, Approve / activate / suspend / roll back a policy |
+
+- Learning is off by default. Recommendations and "Record finished tasks" answer "module is off" until you run
+  **Switch learning on**.
+- Owner actions open a confirmation dialog first. Only after **Confirm** does the extension pass `--yes`.
+- If the list says your AgentForge package has no Nexora commands, update the Python package from the
+  `feature/nexora-m4-adaptive-core` branch and run `pip install -e .` again.
 
 ### What the panel does not do
 
@@ -144,10 +165,10 @@ All command output appears in the **AgentForge** output panel (View → Output �
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.4.0.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.5.0.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.4.0.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.5.0.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
@@ -218,7 +239,7 @@ Details are in [docs/MCP.md](../docs/MCP.md).
 ## Troubleshooting
 
 - **Uninstall older versions first.** Extensions view → AgentForge Kernel → Uninstall, then install the new
-  `.vsix` and reload the window. The details page should say version 0.4.0.
+  `.vsix` and reload the window. The details page should say version 0.5.0.
 - **"command 'agentforge.chat.focus' not found":** the window still runs an older version, or the window was not
   reloaded. Reload the window. If it stays, update VS Code: the chat lives in the Secondary Side Bar, which needs a
   recent VS Code.
