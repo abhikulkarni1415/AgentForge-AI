@@ -207,6 +207,11 @@ and how to recover are in [docs/SECURITY.md](docs/SECURITY.md).
 The planned move to the Nexora AI name is documented, but nothing has been renamed yet. The migration plan, the
 compatibility rules and the rollback guide are in [docs/REBRANDING.md](docs/REBRANDING.md).
 
+### Benchmark
+
+The M1 post-benchmark against the P2 live baseline, including the Kernel overhead and what was not measured, is in
+[docs/BENCHMARK.md](docs/BENCHMARK.md).
+
 ## Development
 
 ```bash

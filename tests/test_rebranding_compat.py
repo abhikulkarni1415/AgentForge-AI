@@ -115,3 +115,10 @@ def test_plan_is_documented_and_not_implemented():
     assert "Nothing is renamed yet" in doc
     assert "docs/REBRANDING.md" in (ROOT / "README.md").read_text(encoding="utf-8")
     assert not (ROOT / "src" / "nexora").exists()
+
+
+def test_benchmark_report_is_linked_and_states_the_rule():
+    doc = (ROOT / "docs" / "BENCHMARK.md").read_text(encoding="utf-8")
+    assert "under the 100 ms limit" in doc
+    assert "## Not measured" in doc
+    assert "docs/BENCHMARK.md" in (ROOT / "README.md").read_text(encoding="utf-8")
