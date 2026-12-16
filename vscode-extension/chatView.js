@@ -60,6 +60,10 @@ class ChatViewProvider {
       projectState: () => (self.root() ? self.projectState(self.root()) : "off"),
       applyTask: (id, auto) => vscode.commands.executeCommand("agentforge.applyTask", id, auto === true),
       suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root(), (tool) => self._toolAvailable(tool)) : null),
+      fileExists: (rel) => {
+        const r = self.root();
+        return !r || fs.existsSync(path.join(r, String(rel).replace(/\//g, path.sep)));
+      },
       writeFile: (rel, text) => {
         const file = path.join(self.root(), rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });

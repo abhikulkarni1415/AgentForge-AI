@@ -161,6 +161,8 @@ class ChatController {
       // is the owner's standing consent for that merge; nothing is ever pushed.
       if (!lib.wantsChange(text)) return this.ask(text, provider);
       if (this.host.projectState() === "workspace") return this.plan(text);
+      const art = this.host.fileExists ? lib.artifactRequest(text) : null;
+      if (art && !this.host.fileExists(art.path)) return this.artifact(text, art, provider);
       this._add({ role: "system", text: "Auto: this asks for a change, so it runs as a Task and is applied when verified." });
       return this.task(text, test, true);
     }
@@ -355,6 +357,45 @@ class ChatController {
     this._add({ role: "user", text, mode: "task" });
     const file = this.host.writeFile(`.agentforge/tasks/${spec.id}.toml`, spec.body);
     return this.runFile(file, false, spec.id, autoApply);
+  }
+
+  // Auto mode, one new txt/md/json/csv/html file: no author session, no project tests, no review loop. The file is
+  // validated and committed on its own branch, then applied like a verified Task (nothing is pushed).
+  async artifact(text, art, provider) {
+    if (this.current) return;
+    this._add({ role: "user", text, mode: "auto" });
+    const write = art.content !== null;
+    this._add({
+      role: "system",
+      text: write
+        ? `Auto: creating \`${art.path}\` from the content you gave (no AI call).`
+        : `Auto: creating \`${art.path}\` with one AI call (fast path, no task loop).`,
+    });
+    const args = write
+      ? ["artifact", "write", art.path, "--from", "-", "--objective", text.slice(0, 500), "--json"]
+      : ["artifact", "generate", art.path, "-", "--provider", provider || "auto", "--json"];
+    this._begin(write ? "artifact" : "artifact (AI)");
+    this.current = this.host.run(args, { input: write ? art.content : text });
+    const res = await this.current.done;
+    this._end();
+    const data = lib.parseJson(res.out) || {};
+    if (res.code === 130) return this._add({ role: "system", text: "Stopped." });
+    if (!data.ok) {
+      this._add({ role: "error", text: `Could not create \`${art.path}\`: ${data.error || res.out.trim() || "unknown error"}` });
+      return this._save();
+    }
+    const secs = data.timings && data.timings.total !== undefined ? ` in ${data.timings.total}s` : "";
+    this._add({
+      role: "system",
+      text: `Created \`${data.path}\` (${data.format}, ${data.bytes} bytes, checked)${secs} on branch \`${data.branch}\`.`,
+    });
+    this._save();
+    if (this.host.applyTask) {
+      this._add({ role: "system", text: `Auto: applying \`${data.branch}\` to your folder (no push).` });
+      await this.host.applyTask(data.task_id, true);
+    }
+    this.host.post({ type: "refreshTasks" });
+    if (!write) await this.refreshUsage();
   }
 
   async runFile(path, multi, taskId, autoApply = false) {

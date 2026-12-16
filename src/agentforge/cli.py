@@ -411,6 +411,39 @@ def _interrupt(*_):
     raise KeyboardInterrupt
 
 
+def cmd_artifact(args) -> int:
+    """Fast path for one new text-based file: `write` (user content, no provider call) or `generate` (one
+    tool-less provider call). The file lands on its own task branch; `agentforge apply <id> --yes` merges it."""
+    from . import artifact as A
+
+    if args.action == "formats":
+        _emit({"formats": A.FORMATS}, args.json, ", ".join(sorted(A.FORMATS)))
+        return 0
+    if not args.path:
+        sys.exit("give the new file's path")
+    cfg, led = _console_open(args)
+    try:
+        if args.action == "write":
+            src = args.source
+            content = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
+            res = A.write(cfg, led, args.path, content, args.objective or "")
+        else:
+            text = " ".join(args.text) if args.text and args.text != ["-"] else sys.stdin.read()
+            res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider)
+        out = res.as_dict()
+    except (A.ArtifactError, OSError, UnicodeDecodeError) as exc:
+        out = {"ok": False, "error": str(exc)}
+    if out["ok"]:
+        msg = (
+            f"created {out['path']} ({out['format']}, {out['bytes']} bytes) on branch {out['branch']}; "
+            f"apply it with: agentforge apply {out['task_id']} --yes"
+        )
+    else:
+        msg = f"error: {out['error']}"
+    _emit(out, args.json, msg)
+    return 0 if out["ok"] else 2
+
+
 def cmd_chat(args) -> int:
     from .console import ConsoleError, chat
 
@@ -691,6 +724,15 @@ def main(argv=None) -> int:
     c.add_argument("--json", action="store_true")
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
+    ar = sub.add_parser("artifact", help="create one new txt/md/json/csv/html file fast (own branch, then apply)")
+    ar.add_argument("action", choices=["write", "generate", "formats"])
+    ar.add_argument("path", nargs="?")
+    ar.add_argument("text", nargs="*", help="generate: what the file should contain (- reads stdin)")
+    ar.add_argument("--from", dest="source", help="write: read the content from this file (- or omitted: stdin)")
+    ar.add_argument("--objective", help="write: the request, kept with the task")
+    ar.add_argument("--provider", default="auto")
+    ar.add_argument("--json", action="store_true")
+    ar.set_defaults(fn=cmd_artifact)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
     pv.add_argument(
         "action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities"]

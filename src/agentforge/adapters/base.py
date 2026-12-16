@@ -69,6 +69,9 @@ class RunResult:
     num_turns: int | None = None
     compactions: int | None = None  # native compaction events seen in the output
     compact_pre_tokens: int | None = None  # context size the provider reported before its last compaction
+    # Context size of the provider's last model call (input + cache read + cache write). Only stream output
+    # reports it per call; the final usage sums every call of an agent loop, so it is not a context size.
+    context_tokens: int | None = None
 
 
 def classify(text: str) -> str:

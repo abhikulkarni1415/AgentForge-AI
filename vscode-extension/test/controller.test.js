@@ -294,3 +294,41 @@ test("a docs-only request with an empty test box does not run the project tests"
   const file = Object.keys(host.files)[0];
   assert.match(host.files[file], /acceptance = \["git diff --check"\]/);
 });
+
+test("auto mode: one new txt/md/json/csv/html file takes the artifact fast path", async () => {
+  assert.deepStrictEqual(lib.artifactRequest("create notes.txt with a shopping list"), { path: "notes.txt", content: null });
+  assert.deepStrictEqual(lib.artifactRequest('create data.json:\n```json\n{"a": 1}\n```'), { path: "data.json", content: '{"a": 1}\n' });
+  assert.strictEqual(lib.artifactRequest("fix README.md"), null);
+  assert.strictEqual(lib.artifactRequest("create app.py"), null);
+  assert.strictEqual(lib.artifactRequest("create a.md and b.md"), null);
+  assert.strictEqual(lib.artifactRequest("what is in data.csv?"), null);
+
+  const ok = { code: 0, out: JSON.stringify({ ok: true, task_id: "artifact-x", path: "data.json", format: "json", bytes: 9, branch: "agentforge/artifact-x", timings: { total: 0.3 } }) };
+  const host = fakeHost({ replies: [ok] });
+  host.fileExists = () => false;
+  const applied = [];
+  host.applyTask = async (id, auto) => applied.push([id, auto]);
+  await new ChatController(host).send('create data.json:\n```json\n{"a": 1}\n```', "auto", "auto", "");
+  assert.deepStrictEqual(host.calls[0].args.slice(0, 4), ["artifact", "write", "data.json", "--from"]);
+  assert.strictEqual(host.calls[0].input, '{"a": 1}\n');
+  assert.deepStrictEqual(applied, [["artifact-x", true]]);
+
+  const gen = fakeHost({ replies: [ok, USAGE] });
+  gen.fileExists = () => false;
+  gen.applyTask = async () => {};
+  await new ChatController(gen).send("create report.md about the release", "auto", "auto", "");
+  assert.deepStrictEqual(gen.calls[0].args.slice(0, 4), ["artifact", "generate", "report.md", "-"]);
+  assert.strictEqual(gen.calls[0].input, "create report.md about the release");
+
+  const bad = fakeHost({ replies: [{ code: 2, out: JSON.stringify({ ok: false, error: "not valid JSON" }) }] });
+  bad.fileExists = () => false;
+  bad.applyTask = async () => assert.fail("a failed artifact must not be applied");
+  await new ChatController(bad).send("create x.json", "auto", "auto", "");
+
+  const exists = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
+  exists.fileExists = () => true;
+  exists.suggestTest = () => null;
+  exists.applyTask = async () => {};
+  await new ChatController(exists).send("create notes.txt", "auto", "auto", "");
+  assert.strictEqual(exists.calls[0].args[0], "run", "an existing file is changed by a Task, not regenerated");
+});

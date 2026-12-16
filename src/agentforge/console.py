@@ -17,6 +17,7 @@ from pathlib import Path
 from . import router
 from .adapters import BUILTIN, RunRequest
 from .adapters.contract import note_substitution
+from .chat_guard import ChatGuard, ChatGuardStop
 from .spec import TaskSpec
 from .usage import (
     Usage,
@@ -405,6 +406,16 @@ def chat(
         raise ConsoleError(f"provider '{provider}' cannot be used: {why}")
     pc = config.providers[provider]
     speed = chat_settings(provider, pc)
+    # Bounded sessions: a long resumed conversation starts fresh (with a short handoff) before the provider's own
+    # auto-compaction starts thrashing; a fresh session that refills at once stops instead of looping.
+    guard = ChatGuard(config.state_dir, f"{sid}-{provider}")
+    asked = prompt
+    try:
+        resume, prompt, fresh_reason = guard.plan(resume, prompt)
+    except ChatGuardStop as exc:
+        raise ConsoleError(str(exc)) from exc
+    if fresh_reason and on_event is not None:
+        on_event({"type": "status", "text": f"started a fresh session ({fresh_reason})"})
     attempt = 1 + len(ledger.steps(record.id))
     step = ledger.start_step(record.id, "chat", attempt, provider)
     req = RunRequest(
@@ -440,8 +451,10 @@ def chat(
     )
     note_substitution(ledger, record.id, provider, req.model, res.model)
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
+    context = guard.record(asked, res) | {"fresh_session": fresh_reason}
     u = res.usage
     return {
+        "context": context,
         "ok": res.ok,
         "text": res.text,
         "provider": provider,
