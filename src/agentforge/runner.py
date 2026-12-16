@@ -99,6 +99,13 @@ class Runner:
             ),
             "",
         )
+        # The author session a retry may continue: (provider, session_id) of the last author step, if it finished.
+        last_author = next((s for s in reversed(steps) if s["name"] == "author"), None)
+        prev = (
+            (last_author["provider"], last_author["session_id"])
+            if last_author and last_author["status"] == "done" and last_author["session_id"]
+            else None
+        )
         author = None
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             try:
@@ -106,7 +113,16 @@ class Runner:
             except router.NoProvider as exc:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
-            res, sid = self._call(spec, "author", attempt, author, self._author_prompt(spec, feedback), ws.path)
+            resume = self._resumable(prev, author)
+            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback)
+            res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, resume_session=resume)
+            if not res.ok and resume and res.error_kind not in PAUSABLE:
+                # The old session could not be continued (expired, deleted, ...): start fresh in the same attempt.
+                led.finish_step(sid, "resume_failed", detail=f"resume of {resume} failed: {res.error}"[:2000])
+                ws.reset_to(ws.head())
+                prompt = self._author_prompt(spec, feedback)
+                res, sid = self._call(spec, "author", attempt, author, prompt, ws.path)
+            prev = None
             if not res.ok:
                 led.finish_step(sid, "failed", detail=f"provider error: {res.error}")
                 if res.error_kind in PAUSABLE:
@@ -116,6 +132,8 @@ class Runner:
                 continue
             commit = ws.checkpoint(f"agentforge {tid}: attempt {attempt}")
             led.finish_step(sid, "done", session_id=res.session_id, commit_sha=commit or ws.head())
+            if res.session_id:
+                prev = (author, res.session_id)
 
             ok, gate_report, results = self._gates(spec, ws, base, attempt)
             if not ok:
@@ -136,7 +154,13 @@ class Runner:
         )
 
     # ---------------------------------------------------------------- pieces
-    def _call(self, spec, step_name, attempt, provider, prompt, workdir, read_only=False):
+    def _resumable(self, prev, provider) -> str | None:
+        """The session a retry by `provider` continues: only its own last finished author session, if it can resume."""
+        if not prev or prev[0] != provider or not prev[1]:
+            return None
+        return prev[1] if self.adapters[provider].capabilities.get("resume") else None
+
+    def _call(self, spec, step_name, attempt, provider, prompt, workdir, read_only=False, resume_session=None):
         pc = self.config.providers[provider]
         sid = self.ledger.start_step(spec.id, step_name, attempt, provider)
         req = RunRequest(
@@ -145,6 +169,7 @@ class Runner:
             read_only=read_only,
             max_turns=spec.max_turns or pc.max_turns,
             timeout_s=60 * (spec.timeout_minutes or pc.timeout_minutes),
+            resume_session=resume_session,
             model=pc.extra.get("model"),
         )
         res = self.adapters[provider].run(req)
@@ -247,6 +272,19 @@ class Runner:
             "Do not add secrets. End with a three-line summary of what you changed and why."
         )
         return "\n\n".join(parts)
+
+    def _followup_prompt(self, spec, feedback: str) -> str:
+        """Prompt for a retry that continues the author's own session: the task is already in its context."""
+        return "\n\n".join(
+            [
+                f"Your previous attempt at task '{spec.id}' was not accepted. Keep working in the same worktree.",
+                "Feedback:\n" + (feedback or "none given")[:6000],
+                "Only change files matching: " + ", ".join(spec.scope),
+                "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
+                "Do not commit, push or merge: the Kernel checkpoints your edits. "
+                "Do not add secrets. End with a three-line summary of what you changed and why.",
+            ]
+        )
 
     def _review_prompt(self, spec, diff: str) -> str:
         return "\n\n".join(

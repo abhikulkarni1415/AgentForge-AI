@@ -30,6 +30,11 @@ Files that touch auth, secrets, CI, permissions, crypto, containers or dependenc
 Every file left out is named, with the reason and its line counts, and the reviewer is told to open it read-only in the
 worktree. The secret scan still reads the full diff.
 
+When a gate or the reviewer sends a task back, and the same author provider supports session resume, the retry
+continues that provider's last finished author session with a short follow-up prompt: the feedback, the scope and the
+acceptance commands. If the resumed call fails, the attempt starts again in a fresh session with the full prompt. An
+author step that failed or was interrupted is never resumed. The review always runs in a fresh, read-only session.
+
 Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
 
 ## Quick start
