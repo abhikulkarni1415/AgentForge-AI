@@ -139,3 +139,13 @@ def test_yaml_without_pyyaml_gets_basic_checks(repo, monkeypatch):
         "Validation is basic"
         in led.db.execute("SELECT body FROM handoffs WHERE task_id=?", (res.task_id,)).fetchone()[0]
     )
+
+
+def test_secrets_inside_a_zip_are_caught(repo):
+    cfg, led = make_config(repo)
+    (repo / "conf.txt").write_text("aws AKIA" + "ABCDEFGHIJKLMNOP\n")
+    sh(repo, "git", "add", "conf.txt")
+    sh(repo, "git", "commit", "-qm", "conf")
+    data, _ = A.build_zip(repo, ["conf.txt"])
+    with pytest.raises(A.ArtifactError, match="secret"):
+        A.write(cfg, led, "bundle.zip", data)

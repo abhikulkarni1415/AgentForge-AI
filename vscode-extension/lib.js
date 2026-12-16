@@ -454,10 +454,10 @@ function wantsChange(text) {
 }
 Object.assign(module.exports, { wantsChange });
 
-// Artifact fast path: a request to create ONE new text-based file (txt, md, json, csv, html, xml, svg, yaml,
-// mermaid). Content inside a fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
+// Artifact fast path: a request to create ONE new file (txt, md, json, csv, html, xml, svg, yaml, mermaid, and
+// docx/xlsx/pptx/pdf with the optional office extra). Content inside a fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
 // Edits of existing files, code files and several files stay a Task.
-const ARTIFACT_FILE = /(?:^|[\s"'`(])((?:[\w.-]+[\\/])*[\w.-]+\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid))(?=$|[\s"'`),:;!?]|\.(?:\s|$))/gi;
+const ARTIFACT_FILE = /(?:^|[\s"'`(])((?:[\w.-]+[\\/])*[\w.-]+\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf))(?=$|[\s"'`),:;!?]|\.(?:\s|$))/gi;
 const CREATE_WORDS = /\b(create|write|make|generate|new|save|banav\w*|tayar\w*|lih\w*)\b/i;
 const EDIT_WORDS = /\b(fix|change|update|edit|refactor|remove|delete|rename|move|replace|insert|append|modify|badal\w*)\b/i;
 const CODE_FILE = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|toml|sql|css|sh|ps1)\b/i;

@@ -386,8 +386,10 @@ class ChatController {
         ? `Auto: creating \`${art.path}\` from the content you gave (no AI call).`
         : `Auto: creating \`${art.path}\` with one AI call (fast path, no task loop).`,
     });
+    // Office files are built from a JSON spec: fenced content for them is the spec, not the file.
+    const office = /\.(docx|xlsx|pptx|pdf)$/i.test(art.path);
     const args = write
-      ? ["artifact", "write", art.path, "--from", "-", "--objective", text.slice(0, 500), "--json"]
+      ? ["artifact", office ? "build" : "write", art.path, "--from", "-", "--objective", text.slice(0, 500), "--json"]
       : ["artifact", "generate", art.path, "-", "--provider", provider || "auto", "--json"];
     this._begin(write ? "artifact" : "artifact (AI)");
     this.current = this.host.run(args, { input: write ? art.content : text });

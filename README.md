@@ -88,6 +88,12 @@ XML/SVG refuse DTDs and entity declarations; SVG refuses scripts and event handl
 PyYAML is installed, otherwise only basically (`validation: basic`); Mermaid gets a basic check.
 `--replace` makes a new version of an existing tracked file; `agentforge artifact list` shows every version.
 
+Office files (DOCX, XLSX, PPTX, PDF) need the optional extra: `pip install "agentforge-kernel[office]"`
+(python-docx, openpyxl, python-pptx, reportlab; the core stays standard-library only). They are built from a small
+JSON spec, `agentforge artifact build report.docx --from spec.json`, or generated with one provider call
+(`artifact generate deck.pptx "five slides on ..."`), which returns the spec. No macros or embedded objects; xlsx
+cells that would run as formulas become text; PDF output is reproducible and gets a basic structural check.
+
 ## Quick start
 
 ```bash

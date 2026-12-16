@@ -62,8 +62,13 @@ FORMATS = {
     ".mmd": "mermaid",
     ".mermaid": "mermaid",
     ".zip": "zip",
+    ".docx": "docx",
+    ".xlsx": "xlsx",
+    ".pptx": "pptx",
+    ".pdf": "pdf",
 }
-BINARY = {"zip"}
+OFFICE = {"docx", "xlsx", "pptx", "pdf"}  # built from a JSON spec by extras/office.py (the optional [office] extra)
+BINARY = {"zip"} | OFFICE
 MAX_BYTES = 2_000_000
 ZIP_MAX_MEMBERS = 2000
 ZIP_MAX_UNCOMPRESSED = 50_000_000
@@ -297,6 +302,10 @@ def _mermaid_check(content: str) -> str | None:
 def validation_level(fmt: str) -> str:
     if fmt == "mermaid":
         return "basic"
+    if fmt in OFFICE:
+        from .extras import office
+
+        return "full" if fmt != "pdf" and office.available(fmt) else "basic"
     if fmt == "yaml":
         return _yaml_check("a: 1\n")[1]
     return "full"
@@ -306,6 +315,10 @@ def validate_bytes(fmt: str, data: bytes) -> str | None:
     """None when `data` is a valid binary file of format `fmt`, else the reason."""
     if len(data) > MAX_BYTES * 10:
         return f"file is {len(data)} bytes; the limit is {MAX_BYTES * 10}"
+    if fmt in OFFICE:
+        from .extras import office
+
+        return office.validate(fmt, data)[0]
     if fmt == "zip":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -417,6 +430,7 @@ def write(
     objective: str = "",
     source: str = "user",
     replace: bool = False,
+    neutralized: int = 0,
 ) -> ArtifactResult:
     """Validate and commit one file on its own task branch: a new file, or with `replace` a new version of a tracked
     one. Success only when the committed file reads back byte-identical and valid."""
@@ -425,7 +439,6 @@ def write(
     norm = check_path(root, rel, config.state_dir, replace=replace)
     fmt = format_for(norm)
     allow_scripts = bool(config.table("artifact").get("allow_html_scripts", False))
-    neutralized = 0
     if fmt in BINARY:
         if not isinstance(content, bytes):
             raise ArtifactError(f"{fmt} content must be bytes (build it with its own command)")
@@ -496,7 +509,7 @@ def write(
             body += f"Validation is basic for {fmt}: only its structure was checked, not every detail.\n"
         if neutralized:
             body += (
-                f"CSV safety: {neutralized} cell(s) that a spreadsheet would run as a formula were prefixed "
+                f"{fmt.upper()} safety: {neutralized} cell(s) that a spreadsheet would run as a formula were prefixed "
                 "with an apostrophe.\n"
             )
         ledger.add_handoff(tid, commit, files, body)
@@ -543,14 +556,21 @@ def write(
 
 
 def _scan_text(ws, base, fmt: str, data: bytes) -> str:
-    """What the secret scan reads: the diff for text, the archive's members for a zip."""
-    if fmt != "zip":
+    """What the secret scan reads: the diff for text; for a zip or an office file, its text as added lines (the
+    scan reads only lines that start with "+")."""
+    if fmt == "zip":
+        parts = []
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                parts.append(zf.read(info).decode("utf-8", errors="ignore"))
+        text = "\n".join(parts)
+    elif fmt in OFFICE:
+        from .extras import office
+
+        text = office.text_of(fmt, data)
+    else:
         return ws.diff(base, max_chars=MAX_BYTES * 2)
-    parts = []
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        for info in zf.infolist():
-            parts.append(zf.read(info).decode("utf-8", errors="ignore"))
-    return "\n".join(parts)[: MAX_BYTES * 2]
+    return "\n".join("+" + line for line in text[: MAX_BYTES * 2].splitlines())
 
 
 def versions(ledger, path: str) -> list[dict]:
@@ -582,6 +602,21 @@ def registry(ledger) -> list[dict]:
             }
         )
     return out
+
+
+def build_office(fmt: str, spec) -> tuple[bytes, int]:
+    """(bytes, cells neutralized) for an office file from its JSON spec (text or parsed)."""
+    from .extras import office
+
+    if isinstance(spec, str):
+        try:
+            spec = json.loads(spec)
+        except ValueError as exc:
+            raise ArtifactError(f"the {fmt} spec is not valid JSON: {exc}") from exc
+    try:
+        return office.build(fmt, spec)
+    except office.OfficeError as exc:
+        raise ArtifactError(str(exc)) from exc
 
 
 def build_zip(root: Path, paths: list[str]) -> tuple[bytes, list[str]]:
@@ -620,6 +655,20 @@ def build_zip(root: Path, paths: list[str]) -> tuple[bytes, list[str]]:
     return buf.getvalue(), kept
 
 
+_DOC_SPEC = (
+    'Reply with a JSON object, not the file itself: {"title": "...", "blocks": [{"heading": "...", "level": 1}, '
+    '{"paragraph": "..."}, {"bullets": ["..."]}, {"table": [["header", "..."], ["cell", "..."]]}]}.'
+)
+OFFICE_PROMPT = {
+    "docx": _DOC_SPEC,
+    "pdf": _DOC_SPEC,
+    "xlsx": 'Reply with a JSON object: {"sheets": [{"name": "Sheet1", "rows": [["header", "..."], ["text", 1]]}]}. '
+    "Values only, no formulas.",
+    "pptx": 'Reply with a JSON object: {"title": "...", "slides": [{"title": "...", "bullets": ["..."], '
+    '"notes": "..."}]}.',
+}
+
+
 def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
     return "\n\n".join(
         [
@@ -634,6 +683,7 @@ def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
                 "svg": "A standalone SVG with <svg> as the root element. No <script>, no event handlers.",
                 "yaml": "Valid YAML, indented with spaces. No language-specific tags.",
                 "mermaid": "A Mermaid diagram that starts with its diagram type (for example flowchart TD).",
+                **{f: OFFICE_PROMPT[f] for f in OFFICE},
             }.get(fmt, ""),
         ]
     ).strip()
@@ -652,8 +702,13 @@ def generate(
     t0 = time.perf_counter()
     norm = check_path(Path(config.root), rel, config.state_dir, replace=replace)  # fail before spending a call
     fmt = format_for(norm)
-    if fmt in BINARY:
-        raise ArtifactError(f"a {fmt} is built from project files (agentforge artifact zip), not generated")
+    if fmt == "zip":
+        raise ArtifactError("a zip is built from project files (agentforge artifact zip), not generated")
+    if fmt in OFFICE:
+        from .extras import office
+
+        if not office.available(fmt):  # fail before spending a call
+            raise ArtifactError(f"{fmt} needs the office extra: {office.INSTALL}")
     if not (instructions or "").strip():
         raise ArtifactError("say what the file should contain")
     record = TaskSpec(id="artifact-generation", objective="Content generation for new files", kind="summaries")
@@ -701,8 +756,18 @@ def generate(
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     if not res.ok:
         raise ArtifactError(f"{provider} failed: {res.error}")
+    body, cells = extract_content(res.text), 0
+    if fmt in OFFICE:
+        body, cells = build_office(fmt, body)
     out = write(
-        config, ledger, norm, extract_content(res.text), instructions, source=f"provider:{provider}", replace=replace
+        config,
+        ledger,
+        norm,
+        body,
+        instructions,
+        source=f"provider:{provider}",
+        replace=replace,
+        neutralized=cells,
     )
     out.provider_calls = 1
     out.timings = {"setup": round(t_call - t0, 4), "provider": round(t_done - t_call, 4), **out.timings}

@@ -569,6 +569,14 @@ def cmd_artifact(args) -> int:
             src = args.source
             content = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
             res = A.write(cfg, led, args.path, content, args.objective or "", replace=args.replace)
+        elif args.action == "build":
+            fmt = A.format_for(args.path)
+            if fmt not in A.OFFICE:
+                sys.exit("error: build makes docx, xlsx, pptx or pdf files from a JSON spec")
+            src = args.source
+            spec = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
+            data, cells = A.build_office(fmt, spec)
+            res = A.write(cfg, led, args.path, data, args.objective or "", replace=args.replace, neutralized=cells)
         elif args.action == "zip":
             data, members = A.build_zip(Path(cfg.root), args.text)
             objective = args.objective or f"Zip of {len(members)} file(s): " + ", ".join(members[:10])
@@ -586,9 +594,7 @@ def cmd_artifact(args) -> int:
             f"on branch {out['branch']}; apply it with: agentforge apply {out['task_id']} --yes"
         )
         if out.get("csv_cells_neutralized"):
-            msg += (
-                f"\n  note: {out['csv_cells_neutralized']} CSV cell(s) that would run as formulas were prefixed with '"
-            )
+            msg += f"\n  note: {out['csv_cells_neutralized']} cell(s) that would run as formulas were prefixed with '"
     else:
         msg = f"error: {out['error']}"
     _emit(out, args.json, msg)
@@ -929,13 +935,15 @@ def main(argv=None) -> int:
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
     ar = sub.add_parser("artifact", help="create one file fast: text formats, svg, yaml, mermaid, zip (own branch)")
-    ar.add_argument("action", choices=["write", "generate", "zip", "list", "formats"])
+    ar.add_argument("action", choices=["write", "generate", "build", "zip", "list", "formats"])
     ar.add_argument("path", nargs="?")
     ar.add_argument(
         "text", nargs="*", help="generate: what the file should contain (- reads stdin); zip: tracked files/folders"
     )
     ar.add_argument("--replace", action="store_true", help="make a new version of an existing tracked file")
-    ar.add_argument("--from", dest="source", help="write: read the content from this file (- or omitted: stdin)")
+    ar.add_argument(
+        "--from", dest="source", help="write/build: read the content or JSON spec from this file (- or omitted: stdin)"
+    )
     ar.add_argument("--objective", help="write: the request, kept with the task")
     ar.add_argument("--provider", default="auto")
     ar.add_argument("--json", action="store_true")

@@ -429,8 +429,16 @@ test("images and web search are passed to `chat` as provider features", async ()
 });
 
 test("the artifact fast path also takes svg, xml, yaml and mermaid files", () => {
-  for (const f of ["logo.svg", "data/feed.xml", "ci/config.yaml", "docs/flow.mmd"]) {
+  for (const f of ["logo.svg", "data/feed.xml", "ci/config.yaml", "docs/flow.mmd", "report.docx", "plan.pdf"]) {
     assert.strictEqual(lib.artifactRequest(`create ${f} with a simple example`).path, f);
   }
   assert.strictEqual(lib.artifactRequest("update ci/config.yaml to add a job"), null);
+});
+
+test("fenced content for an office file is sent to `artifact build` as its JSON spec", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: JSON.stringify({ ok: true, path: "r.docx", format: "docx", bytes: 9, branch: "agentforge/a", task_id: "a" }) }] });
+  host.applyTask = async () => {};
+  const c = new ChatController(host);
+  await c.artifact("create r.docx", { path: "r.docx", content: '{"blocks":[{"paragraph":"x"}]}\n' }, "auto");
+  assert.deepStrictEqual(host.calls[0].args.slice(0, 3), ["artifact", "build", "r.docx"]);
 });
