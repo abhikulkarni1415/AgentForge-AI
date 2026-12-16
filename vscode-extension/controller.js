@@ -314,6 +314,13 @@ class ChatController {
 
   async task(text, test) {
     if (this.host.projectState() === "workspace") return this.plan(text);
+    if (!String(test || "").trim() && this.host.suggestTest) {
+      const guess = this.host.suggestTest();
+      if (guess) {
+        test = guess;
+        this._add({ role: "system", text: `No test command given, so this task uses \`${guess}\` (found in this project).` });
+      }
+    }
     let spec;
     try {
       spec = lib.taskToml(text, String(test || "").split(/\n|;;/), this.host.now());
@@ -322,16 +329,16 @@ class ChatController {
     }
     this._add({ role: "user", text, mode: "task" });
     const file = this.host.writeFile(`.agentforge/tasks/${spec.id}.toml`, spec.body);
-    return this.runFile(file, false);
+    return this.runFile(file, false, spec.id);
   }
 
-  async runFile(path, multi) {
+  async runFile(path, multi, taskId) {
     if (this.current) return;
     const args = multi ? ["workspace", "run", path] : ["run", path];
-    return this._runShown(args, multi ? "workspace run" : "task");
+    return this._runShown(args, multi ? "workspace run" : "task", taskId);
   }
 
-  async _runShown(args, label) {
+  async _runShown(args, label, taskId) {
     this._begin(label);
     const live = this._add({ role: "log", text: "" });
     this.current = this.host.run(args, {
@@ -350,8 +357,12 @@ class ChatController {
       this._add({
         role: ok ? "system" : "error",
         text: ok
-          ? "Verified. Review the branch `agentforge/…` and merge it yourself."
+          ? taskId
+            ? `Verified. The changes are on branch \`agentforge/${taskId}\`. Click **Apply to my folder** to merge ` +
+              "them into your checked-out branch (nothing is pushed), or review the branch first."
+            : "Verified. Review the branch `agentforge/…` and merge it yourself."
           : "The run stopped before it was verified. The log above says why; resume it from the task list.",
+        ...(ok && taskId ? { actions: [{ label: "Apply to my folder", message: { type: "applyTask", id: taskId } }] } : {}),
       });
     this.host.post({ type: "refreshTasks" });
     await this.refreshUsage();

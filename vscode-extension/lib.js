@@ -70,6 +70,7 @@ function describe(task) {
 
 function contextValue(task) {
   if (RESUMABLE.has(task.status) && !task.id.includes("--")) return "resumable";
+  if (DONE.has(task.status) && task.branch && !task.id.includes("--")) return "worktree-applicable";
   return task.worktree ? "worktree" : "task";
 }
 
@@ -367,3 +368,28 @@ function missingNexora(out) {
 }
 
 Object.assign(module.exports, { NEXORA_ACTIONS, nexoraArgs, missingNexora });
+
+// A test command that fits the open project, for when the Task test box is empty. Only commands the project
+// itself defines or clearly uses; null when nothing fits (the owner must then type one).
+function suggestTestCommand(root) {
+  const has = (rel) => fs.existsSync(path.join(root, rel));
+  if (has("package.json")) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+      const t = pkg.scripts && pkg.scripts.test;
+      if (t && !/no test specified/.test(t)) return "npm test";
+      if (pkg.scripts && pkg.scripts.build) return "npm run build";
+    } catch {
+      // unreadable package.json: fall through
+    }
+  }
+  if (has("pytest.ini") || has("tests") || has("test") || has("conftest.py")) {
+    if (has("pyproject.toml") || has("setup.py") || has("pytest.ini") || has("conftest.py")) return "python -m pytest -q";
+  }
+  if (has("pyproject.toml") || has("setup.py") || has("requirements.txt")) return "python -m compileall -q .";
+  if (has("Cargo.toml")) return "cargo test";
+  if (has("go.mod")) return "go test ./...";
+  return null;
+}
+
+Object.assign(module.exports, { suggestTestCommand });

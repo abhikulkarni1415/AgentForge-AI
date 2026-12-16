@@ -21,8 +21,12 @@ icon in the left activity bar → Open AgentForge Chat.
   - **Plan · across repos**: in a multi-repo workspace, turns your request into a plan with a **Run this plan**
     button. Nothing runs before you click it.
   - **Task · isolated worktree**: changes code on branch `agentforge/<id>` in a separate worktree, runs your test
-    command, gets an independent review, and stops for you to merge. Fill in the test command box (for example
-    `pytest -q` or `npm test`). In a workspace, Task makes a plan first.
+    command, gets an independent review, and stops for you. Fill in the test command box (for example
+    `pytest -q` or `npm test`); if you leave it empty, the panel uses the project's own test command when it finds
+    one (`npm test`, `npm run build`, `python -m pytest -q`, `cargo test`, `go test ./...`). When the task is
+    verified, click **Apply to my folder**: after you confirm, the branch is merged into the branch checked out in
+    your folder. Nothing is pushed; `git reset --merge ORIG_HEAD` undoes it. Apply refuses when your folder has
+    uncommitted changes, and a merge conflict leaves your folder unchanged. In a workspace, Task makes a plan first.
 - **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
   Follow-up messages continue the same provider conversation.
 - **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and
@@ -110,6 +114,7 @@ What you can do:
 | Make This Folder a Multi-Repo Workspace | Finds the git repositories inside the open folder and lets you pick them |
 | Plan a Change Across Repositories | You type a request; AgentForge writes a plan and opens it |
 | Run Task File | Runs the open `.toml` task or plan (also on right-click of a `.toml` file) |
+| Apply Task to My Folder | Merges a verified task's branch into your checked-out branch after you confirm; no push (also on right-click of a verified task) |
 | Resume Task | Continues a paused task (also on right-click in the task list) |
 | Show Task Details | Prints the steps of a task (also by clicking it in the list) |
 | Open Worktree in New Window | Opens the isolated copy a task worked in, to read its changes |

@@ -140,6 +140,24 @@ def _print_outcome(led, out) -> None:
         print(f"  warning: {missing} run(s) reported no usage; they are recorded as unknown, not zero")
 
 
+def cmd_apply(args) -> int:
+    from .apply import ApplyError, apply_task
+
+    root = _root(args)
+    _guard(root)
+    if not args.yes:
+        print("applying merges the task branch into your checked-out branch: re-run with --yes", file=sys.stderr)
+        return 2
+    cfg, led = _open(root)
+    try:
+        done = apply_task(root, led, args.task_id, "owner")
+    except ApplyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(done.summary())
+    return 0
+
+
 def cmd_status(args) -> int:
     root = _root(args)
     cfg, led = _open(root)
@@ -626,6 +644,10 @@ def main(argv=None) -> int:
     s.add_argument("task_id", nargs="?")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
+    ap = sub.add_parser("apply", help="owner: merge a verified task's branch into the checked-out branch (no push)")
+    ap.add_argument("task_id")
+    ap.add_argument("--yes", action="store_true", help="confirm the merge")
+    ap.set_defaults(fn=cmd_apply)
     sub.add_parser("bench", help="cost per verified task by arm tag").set_defaults(fn=cmd_bench)
     h = sub.add_parser("handoff", help="search handoffs")
     h.add_argument("action", choices=["search"])

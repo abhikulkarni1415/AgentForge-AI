@@ -196,3 +196,30 @@ test("nexora args: input handling and owner confirmation", () => {
   assert.ok(lib.missingNexora("agentforge: error: argument cmd: invalid choice: 'learn'"));
   assert.ok(!lib.missingNexora("ok"));
 });
+
+test("suggested test command follows the project's own files", () => {
+  const mk = (files) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  };
+  assert.strictEqual(lib.suggestTestCommand(mk({ "package.json": '{"scripts":{"test":"jest"}}' })), "npm test");
+  assert.strictEqual(
+    lib.suggestTestCommand(mk({ "package.json": '{"scripts":{"test":"echo \\"Error: no test specified\\" && exit 1","build":"tsc"}}' })),
+    "npm run build",
+  );
+  assert.strictEqual(lib.suggestTestCommand(mk({ "pyproject.toml": "", "tests/test_a.py": "" })), "python -m pytest -q");
+  assert.strictEqual(lib.suggestTestCommand(mk({ "requirements.txt": "" })), "python -m compileall -q .");
+  assert.strictEqual(lib.suggestTestCommand(mk({ "go.mod": "" })), "go test ./...");
+  assert.strictEqual(lib.suggestTestCommand(mk({ "notes.txt": "" })), null);
+});
+
+test("only a verified single-repo task with a branch can be applied from the task list", () => {
+  assert.strictEqual(lib.contextValue({ id: "a", status: "awaiting_approval", branch: "agentforge/a", worktree: "/w" }), "worktree-applicable");
+  assert.strictEqual(lib.contextValue({ id: "a", status: "failed", branch: "agentforge/a", worktree: "/w" }), "worktree");
+  assert.strictEqual(lib.contextValue({ id: "a--api", status: "completed", branch: "agentforge/a", worktree: "/w" }), "worktree");
+  assert.strictEqual(lib.contextValue({ id: "a", status: "completed", worktree: "/w" }), "worktree");
+});

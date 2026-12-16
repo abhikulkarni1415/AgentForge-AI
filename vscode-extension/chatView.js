@@ -58,6 +58,7 @@ class ChatViewProvider {
         if (self.view) self.view.webview.postMessage(msg);
       },
       projectState: () => (self.root() ? self.projectState(self.root()) : "off"),
+      suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root()) : null),
       writeFile: (rel, text) => {
         const file = path.join(self.root(), rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -103,6 +104,8 @@ class ChatViewProvider {
           return this._editEndpoint(msg.name, msg.base_url, msg.model);
         case "connect":
           return this._connect(msg.name, msg.type2, msg.installed);
+        case "applyTask":
+          return vscode.commands.executeCommand("agentforge.applyTask", msg.id);
         case "openFile":
           return vscode.window.showTextDocument(vscode.Uri.file(msg.path));
         default:

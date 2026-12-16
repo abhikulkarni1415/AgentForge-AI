@@ -86,6 +86,12 @@
         "category": "AgentForge"
       },
       {
+        "command": "agentforge.applyTask",
+        "title": "Apply Task to My Folder (merge, no push)",
+        "category": "AgentForge",
+        "icon": "$(git-merge)"
+      },
+      {
         "command": "agentforge.nexora",
         "title": "Nexora Commands (Routing, Knowledge, Learning, Policies)",
         "category": "AgentForge",
@@ -165,6 +171,10 @@
         {
           "command": "agentforge.openWorktree",
           "when": "view == agentforgeTasks && viewItem =~ /worktree|resumable/"
+        },
+        {
+          "command": "agentforge.applyTask",
+          "when": "view == agentforgeTasks && viewItem == worktree-applicable"
         }
       ],
       "explorer/context": [

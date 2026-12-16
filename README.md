@@ -37,6 +37,11 @@ author step that failed or was interrupted is never resumed. The review always r
 
 Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
 
+When a task is verified, `agentforge apply <id> --yes` merges its branch into the branch checked out in your
+folder (the VS Code panel shows this as **Apply to my folder**). It is the owner's merge: it needs `--yes`, is not
+offered to agents over MCP, never pushes, refuses uncommitted changes in your folder, and aborts cleanly on a
+conflict. `git reset --merge ORIG_HEAD` undoes it.
+
 ## Quick start
 
 ```bash

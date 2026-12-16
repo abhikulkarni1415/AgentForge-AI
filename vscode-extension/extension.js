@@ -280,6 +280,24 @@ async function setupMcp() {
   await cli(pick.id === "write" ? ["mcp", "config", "--write"] : ["mcp", "config"], { show: true });
 }
 
+// Apply a verified task: merge its branch into the branch checked out in this folder. The owner confirms in a
+// modal dialog; only then is --yes passed. Nothing is pushed.
+async function applyTask(t) {
+  const id = typeof t === "string" ? t : t && t.id;
+  if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
+  const ok = await vscode.window.showWarningMessage(
+    `Apply task "${id}"? Its branch agentforge/${id} is merged into the branch checked out in this folder. ` +
+      "Nothing is pushed. To undo: git reset --merge ORIG_HEAD",
+    { modal: true },
+    "Apply",
+  );
+  if (ok !== "Apply") return;
+  const res = await cli(["apply", id, "--yes"], { show: true });
+  if (res.code === 0) vscode.window.showInformationMessage(`Applied ${id}. The changes are in your folder now.`);
+  else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
+  tree.refresh();
+}
+
 // ---------------------------------------------------------------- Nexora M2-M4 menu
 // One searchable list of the Nexora engine commands (routing, knowledge, learning, policies). None of them
 // calls a model provider. Owner actions ask for a modal confirmation before --yes is passed.
@@ -346,6 +364,7 @@ function activate(context) {
   reg("agentforge.openWorktree", openWorktree);
   reg("agentforge.doctor", () => cli(["doctor"], { show: true }));
   reg("agentforge.setupMcp", setupMcp);
+  reg("agentforge.applyTask", applyTask);
   reg("agentforge.nexora", (id) => nexora(typeof id === "string" ? id : undefined));
   reg("agentforge.nexoraRecommend", () => nexora("rec-routing"));
   reg("agentforge.nexoraLearning", () => nexora("learn-status"));

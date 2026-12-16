@@ -222,3 +222,34 @@ test("real CLI round trip: chat with a configured provider and usage per provide
   await c.refreshProviders();
   assert.ok(c.providers.some((p) => p.name === "local" && p.enabled));
 });
+
+test("a verified task offers Apply to my folder; a failed one does not", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "fix: awaiting_approval" }, USAGE] });
+  const c = new ChatController(host);
+  await c.send("fix the bug", "auto", "task", "pytest -q");
+  const id = Object.keys(host.files)[0].split("/").pop().replace(/\.toml$/, "");
+  const done = c.session().messages.at(-1);
+  assert.deepStrictEqual(done.actions, [{ label: "Apply to my folder", message: { type: "applyTask", id } }]);
+  assert.match(done.text, new RegExp(`agentforge/${id}`));
+
+  const bad = fakeHost({ replies: [{ code: 2, out: "fix: failed" }, USAGE] });
+  const c2 = new ChatController(bad);
+  await c2.send("fix the bug", "auto", "task", "pytest -q");
+  assert.strictEqual(c2.session().messages.at(-1).actions, undefined);
+});
+
+test("an empty test box uses the project's own test command when one is found", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
+  host.suggestTest = () => "npm test";
+  const c = new ChatController(host);
+  await c.send("fix the bug", "auto", "task", "");
+  const file = Object.keys(host.files)[0];
+  assert.match(host.files[file], /acceptance = \["npm test"\]/);
+  assert.ok(c.session().messages.some((m) => m.role === "system" && m.text.includes("npm test")));
+  const none = fakeHost();
+  none.suggestTest = () => null;
+  const c2 = new ChatController(none);
+  await c2.send("fix the bug", "auto", "task", "");
+  assert.match(c2.session().messages.at(-1).text, /test command/);
+  assert.strictEqual(none.calls.length, 0);
+});
