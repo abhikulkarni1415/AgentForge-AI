@@ -85,7 +85,7 @@ def backend(tmp_path: Path, extra_toml: str = ""):
 def workspace(tmp_path: Path):
     """A parent folder with four repositories listed under [repos.*]."""
     ws = tmp_path / "ws"
-    ws.mkdir()
+    ws.mkdir(parents=True)
     write_repo(ws / "backend", BACKEND)
     write_repo(ws / "mobile", MOBILE)
     write_repo(ws / "admin", ADMIN)

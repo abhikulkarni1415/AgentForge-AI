@@ -59,8 +59,11 @@ def test_handoff_markers():
 
 def test_mcp_server_and_tool_names():
     assert mcp_server.SERVER_INFO["name"] == "agentforge"
+    # M1/M2 tool names stay exactly as they were; M3 only adds the two read-only knowledge tools.
     assert sorted(t["name"] for t in mcp_server.TOOLS) == [
+        "agentforge_graph_query",
         "agentforge_handoff_search",
+        "agentforge_impact",
         "agentforge_log",
         "agentforge_plan",
         "agentforge_repos",

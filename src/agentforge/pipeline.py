@@ -73,6 +73,7 @@ def runtime_info() -> dict:
         "commit": commit,
         "editable_checkout": commit is not None,
         "python": sys.version.split()[0],
+        "milestones": ["M1", "M2", "M3"],
     }
 
 
@@ -114,6 +115,11 @@ class Pipeline:
         self.ledger = ledger
         self.root = Path(root or config.root).resolve()
         self.f = features(config)
+        from .m3 import features3
+
+        self.f3 = features3(config)
+        if overrides:
+            self.f3.update({k: bool(v) for k, v in overrides.items() if k in self.f3 and k != "enabled"})
         if overrides:  # evaluation arms switch stages on or off explicitly
             self.f.update({k: bool(v) for k, v in overrides.items() if k in self.f})
         try:
@@ -232,6 +238,14 @@ class Pipeline:
                 idx.close()
             paths = sorted({h.path for h in hits})
             rep.stages.append("retrieval")
+        graph_text = ""
+        if code and not light and self.f3["graph"]:
+            from .m3 import graph_evidence
+
+            graph_text, info = graph_evidence(self.config, self.root, request)
+            rep.context["graph"] = info
+            if graph_text:
+                rep.stages.append("graph")
         if f["memory"] and not light:
             rep.stages.append("memory")
         if f["skills"] and not light:
@@ -256,8 +270,12 @@ class Pipeline:
             dclass = data_class_for(d.provider, pc, self.adapters.get(d.provider))
             rec = self.registry.get(d.provider, d.model) if (self.registry and d.model) else None
             limit, prov = model_limit(rec, None, self._kind(d.provider), self.config)
-            composed, withheld = self._compose(request, hits, chosen, dclass, limit, lc, light)
-            rep.context = composed.report() | {"limit_provenance": prov, "withheld": withheld}
+            composed, withheld = self._compose(request, hits, chosen, dclass, limit, lc, light, graph_text)
+            rep.context = (
+                composed.report()
+                | {"limit_provenance": prov, "withheld": withheld}
+                | ({"graph": rep.context["graph"]} if "graph" in rep.context else {})
+            )
             material = {"provider": d.provider, "model": d.model, "effort": d.effort, "data_class": dclass}
             if cache is not None:
                 hit = cache.get("analysis", composed.text, paths, **material)
@@ -387,11 +405,13 @@ class Pipeline:
                 withheld.append(f"{it.kind} {it.ref or ''}: {why}".strip())
         return kept, withheld
 
-    def _compose(self, request, hits, chosen, dclass, limit, lc, light):
+    def _compose(self, request, hits, chosen, dclass, limit, lc, light, graph_text=""):
         items = [Item("objective", request)]
         extra: list[Item] = []
         if chosen:
             extra.append(Item("instructions", render_skills(chosen), ref="skills"))
+        if graph_text:  # repository-derived: authorized like any snippet (2A.3)
+            extra.append(Item("snippet", graph_text, ref="knowledge-graph"))
         extra += [
             Item("snippet", f"{h.provenance()} @{(h.blob or '')[:10]}\n{h.text}", ref=h.provenance()) for h in hits
         ]

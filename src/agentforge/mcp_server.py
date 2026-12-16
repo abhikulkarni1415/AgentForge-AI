@@ -39,11 +39,32 @@ def _schema(props: dict, required=()) -> dict:
 
 TOOLS = [
     {
+        "name": "agentforge_graph_query",
+        "description": (
+            "Ask the local knowledge graph (M3): which tests cover X, what depends on Y, what changed. Returns cited "
+            "evidence with verified/inferred labels. Read-only; no model call."
+        ),
+        "inputSchema": _schema(
+            {"question": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 500, "maximum": 20000}},
+            ["question"],
+        ),
+        "annotations": {"readOnlyHint": True},
+    },
+    {
         "name": "agentforge_handoff_search",
         "description": "Search handoffs from earlier verified tasks. Use before re-analysing an area.",
         "inputSchema": _schema(
             {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, ["query"]
         ),
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "agentforge_impact",
+        "description": (
+            "Impact analysis (M3) for a symbol, file, endpoint or table: affected entities with evidence paths, "
+            "tests to run first, risks, unknowns and approvals. Read-only; no model call."
+        ),
+        "inputSchema": _schema({"target": {"type": "string"}}, ["target"]),
         "annotations": {"readOnlyHint": True},
     },
     {
@@ -191,6 +212,14 @@ class Server:
         if cfg.repos:
             return "Multi-repo workspace at " + str(self.root) + "\n" + self._cli("workspace", "list")
         return f"Single repository at {self.root}"
+
+    def tool_agentforge_graph_query(self, question: str, max_chars: int = 4000) -> str:
+        self._cli("graph", "update")
+        return self._cli("graph", "query", "--max-chars", str(int(max_chars)), "--", question)
+
+    def tool_agentforge_impact(self, target: str) -> str:
+        self._cli("graph", "update")
+        return self._cli("impact", "--", target)
 
     def tool_agentforge_handoff_search(self, query: str, limit: int = 5) -> str:
         return self._cli("handoff", "search", query, "--limit", str(limit))

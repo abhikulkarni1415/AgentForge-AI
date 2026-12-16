@@ -392,7 +392,9 @@ def cmd_runtime(args) -> int:
     from .pipeline import features, runtime_info
 
     cfg = Config.load(_root(args))
-    _print_json(runtime_info() | {"m2_features": features(cfg)})
+    from .m3 import features3
+
+    _print_json(runtime_info() | {"m2_features": features(cfg), "m3_features": features3(cfg)})
     return 0
 
 
