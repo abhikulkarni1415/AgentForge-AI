@@ -139,14 +139,18 @@ def _history_order(names: list[str], history: dict | None, task_class: str) -> t
     return ordered, "order from measured success rates: " + ", ".join(f"{n} {stats[n]:.0%}" for n in ordered)
 
 
-def _data_class(name, config, adapters, registry) -> str:
+def _data_class(name, config, adapters, registry=None) -> str:
+    """Always from the live configuration: a cached registry record may predate a config change."""
     from .registry import data_class_for
 
-    if registry is not None:
-        recs = registry.list(name)
-        if recs:
-            return recs[0].data_class
     return data_class_for(name, config.providers[name], adapters.get(name))
+
+
+def raise_level(*levels: str | None) -> str:
+    """The highest of several sensitivity levels (None ignored)."""
+    from .sensitivity import LEVELS
+
+    return max((lv for lv in levels if lv), key=LEVELS.index, default="public")
 
 
 def route(
@@ -165,10 +169,14 @@ def route(
     history: dict | None = None,
     need_edit: bool = False,
     exclude: tuple = (),
+    content_level: str | None = None,
 ) -> Decision:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     sig = signals(prompt, from_repository=from_repository, context_chars=context_chars)
+    if content_level and raise_level(sig.sensitivity, content_level) != sig.sensitivity:
+        sig.sensitivity = raise_level(sig.sensitivity, content_level)
+        sig.sensitivity_reasons = (*sig.sensitivity_reasons, f"attached context is {content_level}")
     expl = [
         f"request: {sig.intent}, {sig.complexity}, risk {sig.risk}, sensitivity {sig.sensitivity}"
         + (f" ({'; '.join(sig.sensitivity_reasons)})" if sig.sensitivity_reasons else "")
@@ -199,7 +207,10 @@ def route(
             if (pc.paid or ad.paid) and not allow_paid:
                 return f"{name} is paid and the task does not allow paid use"
             return f"{name} is switched off or not installed"
-        ok, why = allowed(sig.sensitivity, _data_class(name, config, adapters, registry), policy)
+        dclass = _data_class(name, config, adapters)
+        if dclass == "paid_api" and not allow_paid:
+            return f"{name} has data class paid_api and the task does not allow paid use"
+        ok, why = allowed(sig.sensitivity, dclass, policy)
         return None if ok else why
 
     if provider:

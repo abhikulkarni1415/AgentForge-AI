@@ -113,9 +113,11 @@ class Memory:
             )
         if kind == "decision" and source != "user":
             raise MemoryStoreError("only the owner (source user) can record a decision")
-        level = sensitivity or classify(text).level
-        if level not in LEVELS:
+        detected = classify(text).level
+        if sensitivity is not None and sensitivity not in LEVELS:
             raise MemoryStoreError(f"sensitivity must be one of {', '.join(LEVELS)}")
+        # An explicit label may only raise the detected level, never lower it.
+        level = max(detected, sensitivity or detected, key=LEVELS.index)
         if level == "secret":
             raise MemoryStoreError("memory never stores text that looks like a secret")
         hashes = {}
@@ -153,9 +155,14 @@ class Memory:
         row = self._row(mem_id)
         if row["kind"] not in ("observation", "hypothesis"):
             raise MemoryStoreError(f"#{mem_id} is already a {row['kind']}")
+        new_text = row["text"] + f" (verified: {evidence.strip()[:200]})"
+        detected = classify(new_text).level
+        if detected == "secret":
+            raise MemoryStoreError("the evidence looks like a secret; memory never stores secrets")
+        level = max(detected, row["sensitivity"] or "public", key=LEVELS.index)
         self.db.execute(
-            "UPDATE memory SET kind='fact', source=?, verified_at=?, text=text || ? WHERE id=?",
-            (source, time.time(), f" (verified: {evidence.strip()[:200]})", mem_id),
+            "UPDATE memory SET kind='fact', source=?, verified_at=?, text=?, sensitivity=? WHERE id=?",
+            (source, time.time(), new_text, level, mem_id),
         )
 
     def invalidate(self, mem_id: int, reason: str) -> None:

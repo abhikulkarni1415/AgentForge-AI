@@ -64,12 +64,13 @@ def test_cache_hit_miss_invalidation_and_stats(repo, tmp_path):
     mat = {"instructions": "v1", "model": "claude/sonnet", "policy": "default"}
     assert c.get("analysis", "Explain add()", ["src/calc.py"], **mat) is None
     c.put("analysis", "Explain add()", ["src/calc.py"], {"answer": "it subtracts"}, **mat)
-    assert c.get("analysis", "explain   ADD()", ["src/calc.py"], **mat) == {"answer": "it subtracts"}
+    assert c.get("analysis", "Explain add()", ["src/calc.py"], **mat) == {"answer": "it subtracts"}
+    assert c.get("analysis", "explain   ADD()", ["src/calc.py"], **mat) is None  # exact match only
     assert c.get("analysis", "Explain add()", ["src/calc.py"], **{**mat, "instructions": "v2"}) is None
     (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     assert c.get("analysis", "Explain add()", ["src/calc.py"], **mat) is None
     st = {s["kind"]: s for s in c.stats()}["analysis"]
-    assert st["hits"] == 1 and st["misses"] >= 2 and st["tokens_saved"] > 0
+    assert st["hits"] == 1 and st["misses"] >= 3 and st["tokens_saved"] > 0
 
 
 def test_cache_refuses_side_effects_and_expires(repo, tmp_path):

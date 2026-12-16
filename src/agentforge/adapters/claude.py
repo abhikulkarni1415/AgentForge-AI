@@ -12,6 +12,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ClaudeAdapter(Adapter):
+    enforces_read_only = True
     name = "claude"
     binary = "claude"
     # On a resumed run Claude Code reports the whole conversation's cost, earlier runs included (documented).

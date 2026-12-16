@@ -79,3 +79,13 @@ def allowed(level: str, data_class: str, policy: dict) -> tuple[bool, str]:
     if data_class == "paid_api" and policy.get("allow_paid_code"):
         return True, ""
     return False, f"source code may not be sent to a {data_class} provider unless the project allows it"
+
+
+def redact(text: str | None, limit: int = 500) -> str | None:
+    """Replace anything that matches a secret pattern and bound the length (for ledger details and errors)."""
+    if text is None:
+        return None
+    out = str(text)
+    for label, pat in SECRET_PATTERNS:
+        out = pat.sub(f"[redacted {label}]", out)
+    return out[:limit]

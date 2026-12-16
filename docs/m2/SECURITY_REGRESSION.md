@@ -32,4 +32,19 @@ test_context_lifecycle (18), test_memory_cache (6), test_handoff_skills (3), tes
 - Live verification of Claude `compact_boundary` parsing, Codex/agy context facts and FreeLLMAPI: not done.
 - `agy` unattended use still unverified (terms); discovery and benchmark skip it unless named.
 - The worktree is source isolation, not an OS sandbox (unchanged from M1).
-- Review of M2 so far is self-review by the authoring agent: **an independent review is still required**.
+
+## Independent review (Codex, read-only, 2026-12-16)
+15 findings (11 high, 4 medium), all fixed; one regression test each in `tests/test_review_fixes.py`:
+
+1. Cross-provider escalation re-authorizes the context for the new destination. 2. Snippets, skills and memory are
+authorized per item for the provider that actually reads them (`ask` and Runner `task_context(spec, provider)`).
+3. Data class `paid_api` needs `allow_paid` (routing and benchmark). 4. Routing uses the live data class, not a cached
+registry record. 5. Repository provenance is passed with routing off. 6. Benchmark skips disabled providers and checks
+each scenario against data sharing. 7. The index never follows symbolic links (`skipped:symlink`, containment check).
+8. `snippet()` quotes a file only if it still matches the indexed blob, status and policy, and has no secret.
+9. `ask` refuses adapters that cannot enforce read-only (agy) and frames retrieved text as untrusted data.
+10. Memory promotion rescans text plus evidence; an explicit sensitivity can only raise the level. 11. `ask` stores no
+raw provider output and redacts errors. 12. Evaluation counts real calls and passes the remaining cap to `ask`.
+13. The cache is looked up after composition, keyed on the exact prompt, and stores the answering provider.
+14. Partial usage (no cache counts) is labelled estimated; window provenance is reported. 15. Pressure, recovery and
+pause actions save a real checkpoint; compaction caps later Nexora-owned prompts and recovery shrinks retrieval.

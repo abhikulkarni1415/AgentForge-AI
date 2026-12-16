@@ -22,6 +22,8 @@ from pathlib import Path
 
 from .adapters import RunRequest
 from .adapters.contract import SUPPORTED, probe_version
+from .registry import RegistryError, data_class_for
+from .sensitivity import allowed, classify, project_policy
 from .spec import TaskSpec
 from .usage import run_facts
 
@@ -135,7 +137,15 @@ def run_benchmark(
         if ad is None or pc is None:
             skipped.append(f"{prov}: not configured")
             continue
-        if pc.paid or ad.paid:
+        if not pc.enabled:
+            skipped.append(f"{prov}: switched off")
+            continue
+        try:
+            dclass = data_class_for(prov, pc, ad)
+        except RegistryError as exc:
+            skipped.append(f"{prov}: {exc}")
+            continue
+        if pc.paid or ad.paid or dclass == "paid_api":
             skipped.append(f"{prov}: paid providers are never benchmarked automatically")
             continue
         un = ad.declared().get("unattended")
@@ -152,6 +162,10 @@ def run_benchmark(
             "kind": adapter_kind(prov, config),
         }
         for sc in scenarios:
+            ok, why = allowed(classify(sc.prompt).level, dclass, project_policy(config))
+            if not ok:
+                skipped.append(f"{prov} {sc.id}: {why}")
+                continue
             for i in range(runs):
                 if calls >= max_calls:
                     skipped.append(f"call cap {max_calls} reached")

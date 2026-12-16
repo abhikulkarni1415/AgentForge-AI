@@ -135,8 +135,11 @@ def _read(path: Path) -> str:
 def live_eval(
     pipeline_factory, tasks: list[EvalTask], arm: str, max_calls: int, on_line=print, provider: str | None = None
 ) -> dict:
-    """`provider` pins one provider for every arm (same-model comparison); without it routing chooses."""
-    """Run tasks through `ask` for one arm. `pipeline_factory(overrides)` builds a Pipeline."""
+    """Run tasks through `ask` for one arm. `pipeline_factory(overrides)` builds a Pipeline.
+
+    `provider` pins one provider for every arm (same-model comparison); without it routing chooses. Calls are
+    counted from what the pipeline actually sent, and each task may use only the calls still left under the cap.
+    """
     if arm not in ARMS:
         raise ValueError(f"arm must be one of {', '.join(ARMS)} (arm A is the owner's direct bench script)")
     if max_calls <= 0:
@@ -147,8 +150,8 @@ def live_eval(
         if calls >= max_calls:
             on_line(f"call cap {max_calls} reached")
             break
-        rep = pipe.ask(t.prompt, session=f"eval-{arm}-{t.id}", provider=provider)
-        calls += 0 if rep.cache == "hit" else 1 + rep.escalations
+        rep = pipe.ask(t.prompt, session=f"eval-{arm}-{t.id}", provider=provider, max_calls=max_calls - calls)
+        calls += rep.calls
         passed = rep.ok and all(x.lower() in (rep.text or "").lower() for x in t.expect_text)
         results.append(
             {
@@ -161,6 +164,7 @@ def live_eval(
                 "measured": rep.usage.get("input_tokens") is not None and rep.usage.get("output_tokens") is not None,
                 "cache": rep.cache,
                 "escalations": rep.escalations,
+                "calls": rep.calls,
             }
         )
         on_line(f"{arm} {t.id}: {'pass' if passed else 'fail'}")

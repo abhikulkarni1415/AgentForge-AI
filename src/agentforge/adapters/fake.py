@@ -20,6 +20,7 @@ class FakeStep:
 
 
 class FakeAdapter(Adapter):
+    enforces_read_only = True
     name = "fake"
     binary = None
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}

@@ -66,7 +66,7 @@ class AnalysisCache:
         body = {
             "project": self.project,
             "kind": kind,
-            "intent": " ".join(intent.split()).lower(),
+            "intent": intent,  # exact text: case or wording changes are different requests
             "deps": deps,
             "index_version": INDEX_VERSION,
             **{k: material.get(k) for k in sorted(material)},

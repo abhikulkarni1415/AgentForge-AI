@@ -82,7 +82,7 @@ def test_paused_session_is_respected(repo):
 def test_task_context_and_outcome_memory(repo):
     cfg, led, adapters, pipe = setup(repo, M2)
     spec = TaskSpec(id="t1", objective="fix add in calc.py", acceptance=["pytest -q"])
-    ctx = pipe.task_context(spec)
+    ctx = pipe.task_context(spec, "author")
     assert "Context prepared by Nexora" in ctx and "src/calc.py" in ctx
 
     class Out:
@@ -90,7 +90,7 @@ def test_task_context_and_outcome_memory(repo):
 
     assert pipe.record_task_outcome(spec, Out()) is not None
     cfg_off, led_off = make_config(repo)
-    assert Pipeline(cfg_off, build_adapters(cfg_off), led_off, repo).task_context(spec) == ""
+    assert Pipeline(cfg_off, build_adapters(cfg_off), led_off, repo).task_context(spec, "author") == ""
 
 
 def test_runtime_info_and_cli(repo, capsys):

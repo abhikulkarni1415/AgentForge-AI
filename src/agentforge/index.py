@@ -321,11 +321,9 @@ class Index:
             for rel in paths:
                 abs_path = Path(wt) / rel
                 try:
-                    st = abs_path.stat()
+                    st = abs_path.lstat()  # never follow a link: its target may be outside the worktree
                 except OSError:
                     continue  # listed but deleted from disk: an uncommitted deletion
-                if not abs_path.is_file():
-                    continue
                 row = known.get(rel)
                 if row is not None and row["size"] == st.st_size and row["mtime_ns"] == st.st_mtime_ns:
                     stats["unchanged"] += 1
@@ -359,6 +357,20 @@ class Index:
         stats["head"] = head
         return stats
 
+    @staticmethod
+    def _contained(wt, rel: str) -> bool:
+        """True for a regular file inside the worktree reached without any symbolic link on its path."""
+        root = Path(wt).resolve()
+        p = root
+        for part in Path(rel).parts:
+            p = p / part
+            if p.is_symlink():
+                return False
+        try:
+            return p.is_file() and p.resolve().is_relative_to(root)
+        except OSError:
+            return False
+
     def _delete(self, file_id: int) -> None:
         for table in ("symbols", "refs", "chunks"):
             self.db.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
@@ -367,7 +379,9 @@ class Index:
     def _index_file(self, wt, rel, abs_path, st, head, row) -> str:
         lang = LANGS.get(os.path.splitext(rel)[1].lower())
         status, analysis, data = "ok", "none", b""
-        if _match(rel, self.policy.exclude):
+        if not self._contained(wt, rel):
+            status = "skipped:symlink"
+        elif _match(rel, self.policy.exclude):
             status = "skipped:excluded"
         elif _match(rel, SENSITIVE):
             status = "skipped:sensitive"
@@ -527,19 +541,39 @@ class Index:
         return out
 
     def snippet(self, hit: Hit, max_lines: int = 60, context: int = 2) -> Hit:
-        """Bounded text for a hit: the symbol or range plus a little context, never more than max_lines."""
-        path = Path(hit.worktree or ".") / hit.path
+        """Bounded text for a hit: the symbol or range plus a little context, never more than max_lines.
+
+        The live file is read again only when it is still exactly what was indexed: same blob, status `ok`, not
+        metadata-only, inside the worktree without links, not excluded, and free of secret patterns. Otherwise the
+        hit comes back with no text, so nothing unvetted can reach a prompt.
+        """
+        wt = str(Path(hit.worktree or ".").resolve())
+        empty = Hit(hit.path, hit.line_start, hit.line_end, hit.kind, hit.symbol, "", hit.blob, hit.head, wt, hit.score)
+        row = self.db.execute("SELECT blob, status, analysis FROM files WHERE worktree=? AND path=?", (wt, hit.path))
+        row = row.fetchone()
+        if row is None or row["status"] != "ok" or row["analysis"] == "metadata_only" or not row["blob"]:
+            return empty
+        if hit.blob and hit.blob != row["blob"]:
+            return empty
+        if not self._contained(wt, hit.path) or _match(hit.path, self.policy.exclude) or _match(hit.path, SENSITIVE):
+            return empty
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            data = (Path(wt) / hit.path).read_bytes()
         except OSError:
-            return hit
+            return empty
+        if blob_hash(data) != row["blob"]:
+            return empty  # changed since indexing: update the index first
+        full = data.decode("utf-8", errors="replace")
+        if any(p.search(full) for _, p in SECRET_PATTERNS):
+            return empty
+        lines = full.splitlines()
         start = max(1, hit.line_start - context)
         end = min(len(lines), max(hit.line_end, hit.line_start) + context, start + max_lines - 1)
         text = "\n".join(lines[start - 1 : end])
         omitted = max(0, hit.line_end + context - end)
         if omitted:
             text += f"\n... [{omitted} more lines omitted; expand with {hit.path}:{end + 1}-{hit.line_end}]"
-        return Hit(hit.path, start, end, hit.kind, hit.symbol, text, hit.blob, hit.head, hit.worktree, hit.score)
+        return Hit(hit.path, start, end, hit.kind, hit.symbol, text, row["blob"], hit.head, wt, hit.score)
 
 
 def _is_test(path: str) -> bool:
@@ -572,7 +606,10 @@ def retrieve(index: Index, worktree: Path, query: str, limit: int = 8, max_lines
         seen.add(key)
         if h.kind == "file":
             h = Hit(h.path, 1, max_lines, "file", None, "", h.blob, h.head, h.worktree)
-        out.append(index.snippet(h, max_lines=max_lines))
+        h = index.snippet(h, max_lines=max_lines)
+        if not h.text:
+            continue  # not safe to quote (changed, excluded, metadata-only, linked or secret)
+        out.append(h)
         if len(out) >= limit:
             break
     return out

@@ -11,6 +11,7 @@ from .contract import EXPERIMENTAL, SUPPORTED, UNSUPPORTED, UNVERIFIED, Capabili
 
 
 class CodexAdapter(Adapter):
+    enforces_read_only = True
     name = "codex"
     binary = "codex"
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}

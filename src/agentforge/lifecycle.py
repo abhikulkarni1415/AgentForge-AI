@@ -84,6 +84,7 @@ class Lifecycle:
     attempts: int = 0
     recovery_attempts: int = 0
     batch_factor: float = 1.0
+    context_cap: int | None = None  # Nexora-owned prompts are kept under this after a compaction
     allow_oversized_reads: bool = True
     last_compacted_hash: str | None = None
     last_checkpoint: dict | None = None
@@ -239,6 +240,7 @@ class Lifecycle:
             "last_event": self.last_event,
             "checkpoint": self.last_checkpoint,
             "batch_factor": self.batch_factor,
+            "context_cap": self.context_cap,
             "oversized_reads": self.allow_oversized_reads,
             "native_compaction": "observed" if any(c["source"] == "native" for c in self.compactions) else "not seen",
         }

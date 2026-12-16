@@ -118,13 +118,13 @@ class Runner:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
             resume = self._resumable(prev, author)
-            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback)
+            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author)
             res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, resume_session=resume)
             if not res.ok and resume and res.error_kind not in PAUSABLE:
                 # The old session could not be continued (expired, deleted, ...): start fresh in the same attempt.
                 led.finish_step(sid, "resume_failed", detail=f"resume of {resume} failed: {res.error}"[:2000])
                 ws.reset_to(ws.head())
-                prompt = self._author_prompt(spec, feedback)
+                prompt = self._author_prompt(spec, feedback, author)
                 res, sid = self._call(spec, "author", attempt, author, prompt, ws.path)
             prev = None
             if not res.ok:
@@ -263,7 +263,7 @@ class Runner:
             return "none"
         return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)
 
-    def _author_prompt(self, spec, feedback: str) -> str:
+    def _author_prompt(self, spec, feedback: str, provider: str | None = None) -> str:
         parts = [
             f"You are working in an isolated git worktree for task '{spec.id}'.",
             f"Objective:\n{spec.objective.strip()}",
@@ -272,7 +272,7 @@ class Runner:
             "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
         ]
         if self.context_fn is not None:
-            extra = self.context_fn(spec)
+            extra = self.context_fn(spec, provider)  # authorized for the provider that will read it
             if extra:
                 parts.append(extra)
         if feedback:

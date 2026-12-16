@@ -84,6 +84,8 @@ class Adapter:
     binary: str | None = None
     paid = False
     can_edit = True
+    # Whether RunRequest.read_only is enforced by the provider (a sandbox or permission mode), not only requested.
+    enforces_read_only = False
     capabilities: dict = {}
     # How calls are authenticated, when the adapter itself decides it (an HTTP adapter sending an API key).
     # A CLI picks its own login, so CLI adapters leave it None: unknown stays unknown.

@@ -49,3 +49,23 @@ cache lookup < 1 ms, Kernel overhead unchanged from M1 (no new per-call work on 
 Proposed targets (owner to approve): ≥15% fewer measured tokens per verified task on API adapters; no critical
 quality/security regression; ≤5-point quality margin; break-even within 100 tasks. If a target is missed: report it,
 name the module, switch that stage off under `[m2]`.
+
+## Live results (owner's Windows PC, 2026-12-16, Claude pinned for every arm)
+
+| Arm | Tasks | Verified | Measured tokens | Tokens per verified task |
+|---|---|---|---|---|
+| B (M1 behaviour) | 6 | 6 | 6159 | 1026 |
+| D (+ retrieval) | 5 | 5 | 6105 | 1221 |
+| G (complete M2) | 7 | 7 | 5308 | 758 |
+
+- G had 2 analysis-cache hits, very likely warmed by an earlier invalid G run. Without them G is about 1062 tokens
+  per verified task: **no token saving on the Claude CLI**. Claude reports large provider cache reads
+  (1.73 M cache-read, 0.40 M cache-write tokens over 20 calls), which dominate the CLI's own context and which
+  Nexora's prompt-side context reduction does not change. The 15% target was set for API adapters, which were not
+  measured live (FreeLLMAPI was off).
+- The first D/G run was invalid: routing auto-selected `agy` (8 calls against an approved cap of 0). Fixed in
+  `3bdc004` (providers with unverified unattended use are never auto-routed); those runs were moved to
+  `.agentforge/eval/invalid` and are excluded above.
+- Calls used: Claude 20/20, Codex 1/20 (the independent review), agy 8 (bug, above), FreeLLMAPI 0.
+- Offline on Windows: median 49% estimated context reduction, recall 1.0, index 107 files in 0.81 s (0.16 s
+  incremental).

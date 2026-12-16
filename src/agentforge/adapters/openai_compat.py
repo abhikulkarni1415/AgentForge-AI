@@ -15,6 +15,7 @@ from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
 class OpenAICompatAdapter(Adapter):
+    enforces_read_only = True
     name = "freellmapi"
     binary = None
     can_edit = False
