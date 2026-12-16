@@ -141,6 +141,16 @@ class Runner:
 
             ok, gate_report, results = self._gates(spec, ws, base, attempt)
             if not ok:
+                missing = next((m for m in map(G.missing_tool, results) if m), None)
+                if missing:
+                    # The test command cannot run on this machine; another author attempt would only spend tokens.
+                    led.update_task(tid, status="paused")
+                    return Outcome(
+                        tid,
+                        "paused",
+                        f"the test command could not run here ({missing}). Install the tool or change the "
+                        f"acceptance command, then `agentforge resume {tid}`.",
+                    )
                 feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
                 continue
             if not spec.require_review:

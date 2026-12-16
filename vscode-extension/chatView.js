@@ -59,7 +59,7 @@ class ChatViewProvider {
       },
       projectState: () => (self.root() ? self.projectState(self.root()) : "off"),
       applyTask: (id, auto) => vscode.commands.executeCommand("agentforge.applyTask", id, auto === true),
-      suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root()) : null),
+      suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root(), (tool) => self._toolAvailable(tool)) : null),
       writeFile: (rel, text) => {
         const file = path.join(self.root(), rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -114,6 +114,20 @@ class ChatViewProvider {
       }
     } catch (err) {
       this.output.appendLine(`AgentForge panel error: ${err && err.stack ? err.stack : err}`);
+    }
+  }
+
+  // Can this machine run the tool a suggested test command needs? pytest is checked in the configured Python.
+  _toolAvailable(tool) {
+    const opts = { cwd: this.root(), timeout: 15000, windowsHide: true, shell: process.platform === "win32" };
+    try {
+      const r =
+        tool === "pytest"
+          ? cp.spawnSync(this.python(), ["-c", "import pytest"], { ...opts, shell: false })
+          : cp.spawnSync(tool, ["--version"], opts);
+      return r.status === 0;
+    } catch {
+      return false;
     }
   }
 

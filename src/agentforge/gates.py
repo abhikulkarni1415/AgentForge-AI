@@ -54,6 +54,32 @@ def run_command(name: str, command: str, cwd, timeout_s: int = 900, env: dict | 
     return GateResult(name, command, code, out, time.monotonic() - start)
 
 
+MISSING_TOOL = re.compile(
+    r"is not recognized as an internal or external command|command not found|: not found$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def missing_tool(result: GateResult) -> str | None:
+    """The line saying a test command's tool is not installed, or None. Such a failure is about this machine,
+    not the code: retrying the author cannot fix it."""
+    if result.passed or result.command.startswith("builtin:"):
+        return None
+    if result.exit_code in (127, 9009):
+        return (result.output.strip().splitlines() or [f"exit {result.exit_code}"])[-1][:300]
+    out = result.output or ""
+    # `python -m <tool>` with the tool not installed. A missing module imported by the code under test is a code
+    # problem the author can fix, so only the module the command itself runs counts.
+    run = re.search(r"-m\s+([\w.]+)", result.command)
+    m = re.search(rf"No module named {re.escape(run.group(1))}\b.*$", out, re.MULTILINE) if run else None
+    m = m or MISSING_TOOL.search(out)
+    if not m:
+        return None
+    line_start = out.rfind("\n", 0, m.start()) + 1
+    line_end = out.find("\n", m.end())
+    return out[line_start : line_end if line_end != -1 else None].strip()[:300]
+
+
 def secret_scan(diff_text: str) -> GateResult:
     hits = []
     for line in diff_text.splitlines():

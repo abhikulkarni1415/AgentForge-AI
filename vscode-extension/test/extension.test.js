@@ -223,3 +223,18 @@ test("only a verified single-repo task with a branch can be applied from the tas
   assert.strictEqual(lib.contextValue({ id: "a--api", status: "completed", branch: "agentforge/a", worktree: "/w" }), "worktree");
   assert.strictEqual(lib.contextValue({ id: "a", status: "completed", worktree: "/w" }), "worktree");
 });
+
+test("a missing test tool is never suggested; docs-only requests need no project tests", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  fs.writeFileSync(path.join(dir, "pyproject.toml"), "");
+  fs.mkdirSync(path.join(dir, "tests"));
+  assert.strictEqual(lib.suggestTestCommand(dir, (t) => t !== "pytest"), "python -m compileall -q .");
+  assert.strictEqual(lib.suggestTestCommand(dir, () => true), "python -m pytest -q");
+  const js = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  fs.writeFileSync(path.join(js, "package.json"), '{"scripts":{"test":"jest"}}');
+  assert.strictEqual(lib.suggestTestCommand(js, (t) => t !== "npm"), null);
+  assert.ok(lib.docsOnly("create docs/USAGE.md with a short install guide"));
+  assert.ok(lib.docsOnly("update the README"));
+  assert.ok(!lib.docsOnly("fix src/app.py and update README.md"));
+  assert.ok(!lib.docsOnly("fix the login bug"));
+});

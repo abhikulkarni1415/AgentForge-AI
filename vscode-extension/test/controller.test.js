@@ -286,3 +286,11 @@ test("task mode never applies by itself", async () => {
   host.applyTask = async () => assert.fail("Task mode needs the Apply click");
   await new ChatController(host).send("fix it", "auto", "task", "pytest -q");
 });
+
+test("a docs-only request with an empty test box does not run the project tests", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
+  host.suggestTest = () => assert.fail("project tests must not be suggested for a docs-only change");
+  await new ChatController(host).send("create docs/USAGE.md with a short install guide", "auto", "task", "");
+  const file = Object.keys(host.files)[0];
+  assert.match(host.files[file], /acceptance = \["git diff --check"\]/);
+});

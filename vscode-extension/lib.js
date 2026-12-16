@@ -371,9 +371,11 @@ Object.assign(module.exports, { NEXORA_ACTIONS, nexoraArgs, missingNexora });
 
 // A test command that fits the open project, for when the Task test box is empty. Only commands the project
 // itself defines or clearly uses; null when nothing fits (the owner must then type one).
-function suggestTestCommand(root) {
+// `available(tool)` says whether a tool can run on this machine ("pytest", "npm", "cargo", "go"); a command whose
+// tool is missing would fail every attempt, so it is never suggested.
+function suggestTestCommand(root, available = () => true) {
   const has = (rel) => fs.existsSync(path.join(root, rel));
-  if (has("package.json")) {
+  if (has("package.json") && available("npm")) {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
       const t = pkg.scripts && pkg.scripts.test;
@@ -384,11 +386,12 @@ function suggestTestCommand(root) {
     }
   }
   if (has("pytest.ini") || has("tests") || has("test") || has("conftest.py")) {
-    if (has("pyproject.toml") || has("setup.py") || has("pytest.ini") || has("conftest.py")) return "python -m pytest -q";
+    if ((has("pyproject.toml") || has("setup.py") || has("pytest.ini") || has("conftest.py")) && available("pytest"))
+      return "python -m pytest -q";
   }
   if (has("pyproject.toml") || has("setup.py") || has("requirements.txt")) return "python -m compileall -q .";
-  if (has("Cargo.toml")) return "cargo test";
-  if (has("go.mod")) return "go test ./...";
+  if (has("Cargo.toml") && available("cargo")) return "cargo test";
+  if (has("go.mod") && available("go")) return "go test ./...";
   return null;
 }
 
@@ -410,3 +413,12 @@ function wantsChange(text) {
   return CHANGE_WORDS.test(t);
 }
 Object.assign(module.exports, { wantsChange });
+
+// A request that only touches documentation (Markdown, text, README, docs/) needs no project test run.
+function docsOnly(text) {
+  const t = String(text || "");
+  const docs = /(\.(md|markdown|txt|rst)\b|\breadme\b|\bdocs?\/|\bdocumentation\b|\bchangelog\b)/i.test(t);
+  const code = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|json|toml|ya?ml|sql|html|css)\b/i.test(t);
+  return docs && !code;
+}
+Object.assign(module.exports, { docsOnly });

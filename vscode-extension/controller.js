@@ -323,6 +323,13 @@ class ChatController {
 
   async task(text, test, autoApply = false) {
     if (this.host.projectState() === "workspace") return this.plan(text);
+    if (!String(test || "").trim() && lib.docsOnly(text)) {
+      test = lib.NO_TEST_CHECK;
+      this._add({
+        role: "system",
+        text: "Documentation-only change: checked by the independent review and `git diff --check`, not the project tests.",
+      });
+    }
     if (!String(test || "").trim() && this.host.suggestTest) {
       const guess = this.host.suggestTest();
       if (guess) {
