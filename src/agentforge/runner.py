@@ -13,6 +13,7 @@ from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .handoff import build_handoff
 from .ledger import Ledger
+from .usage import run_facts
 from .workspace import Workspace, out_of_scope
 
 PAUSABLE = {"quota", "auth", "timeout"}
@@ -185,6 +186,7 @@ class Runner:
             resumed_session=req.resume_session,
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
             **self.adapters[provider].accounting(),
+            facts=run_facts(req, res),
         )
         note_substitution(self.ledger, spec.id, provider, req.model, res.model)
         return res, sid

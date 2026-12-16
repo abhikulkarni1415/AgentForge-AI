@@ -64,6 +64,11 @@ class RunResult:
     usage_raw: dict | None = None  # the provider's usage object, verbatim
     # Seconds from the start of run(): "connected" (HTTP headers or first CLI output), "first_token", "total".
     timings: dict = field(default_factory=dict)
+    # M2 (ledger v4): provider-reported context facts. None = not reported (unknown), never zero.
+    context_window: int | None = None
+    num_turns: int | None = None
+    compactions: int | None = None  # native compaction events seen in the output
+    compact_pre_tokens: int | None = None  # context size the provider reported before its last compaction
 
 
 def classify(text: str) -> str:

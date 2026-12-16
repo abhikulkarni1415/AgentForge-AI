@@ -18,7 +18,10 @@ from . import router
 from .adapters import BUILTIN, RunRequest
 from .adapters.contract import note_substitution
 from .spec import TaskSpec
-from .usage import Usage
+from .usage import (
+    Usage,
+    run_facts,  # noqa: E402
+)
 
 _NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 CLI_LOGIN = {"claude": ["claude"], "codex": ["codex", "login"], "agy": ["agy", "login"]}
@@ -433,6 +436,7 @@ def chat(
         resumed_session=resume,
         cumulative_cost=adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
         **adapters[provider].accounting(),
+        facts=run_facts(req, res, task_class=f"chat:{route}" if isinstance(route, str) else None),
     )
     note_substitution(ledger, record.id, provider, req.model, res.model)
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)

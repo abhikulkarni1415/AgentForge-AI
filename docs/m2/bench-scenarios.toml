@@ -1,0 +1,18 @@
+# Read-only benchmark scenarios. Prompts contain no project code, so they are safe for every data class.
+[[scenario]]
+id = "hello"
+prompt = "Reply with the single word: ready"
+expect = ["ready"]
+task_class = "chat:text"
+
+[[scenario]]
+id = "arith"
+prompt = "What is 17 * 23? Reply with the number only."
+expect = ["391"]
+task_class = "chat:text"
+
+[[scenario]]
+id = "explain"
+prompt = "In two sentences, explain what a Python list comprehension is."
+expect = ["list"]
+task_class = "chat:text"

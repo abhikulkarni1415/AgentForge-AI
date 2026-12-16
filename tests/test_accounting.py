@@ -8,7 +8,7 @@ from agentforge.adapters import ClaudeAdapter, FakeAdapter, FakeStep
 from agentforge.adapters.openai_compat import OpenAICompatAdapter
 from agentforge.console import chat, usage_summary
 from agentforge.ledger import Ledger
-from agentforge.usage import Usage, from_openai_style
+from agentforge.usage import USAGE_VERSION, Usage, from_openai_style
 
 
 class CumulativeClaude(FakeAdapter):
@@ -146,7 +146,7 @@ def test_v3_columns_are_added_to_a_v2_ledger_and_old_rows_stay_null(tmp_path):
     old, new = _rows(led)
     for col in ("attempt_id", "auth_mode", "billing_mode", "provenance", "completeness"):
         assert old[col] is None  # never back-filled with a guess
-    assert new["usage_version"] == 3 and new["attempt_id"] and new["completeness"] == "complete"
+    assert new["usage_version"] == USAGE_VERSION and new["attempt_id"] and new["completeness"] == "complete"
     total = usage_summary(led)["total"]
     assert total["legacy_rows"] == 0 and total["input_tokens"] == 15
 
