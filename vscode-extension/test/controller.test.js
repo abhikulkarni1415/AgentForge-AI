@@ -160,7 +160,7 @@ test("slash commands", async () => {
   assert.notStrictEqual(c.session().id, first);
 });
 
-test("plan mode shows the plan with a run button; task mode needs a test command", async () => {
+test("plan mode shows the plan with a run button; task mode runs with or without a test command", async () => {
   const out = "Plan written to /w/.agentforge/plans/otp-1.toml\n\n[task]\nid = \"otp-1\"\n\nNothing has run yet. Check";
   const host = fakeHost({ state: "workspace", replies: [{ code: 0, out }, USAGE] });
   const c = new ChatController(host);
@@ -171,9 +171,6 @@ test("plan mode shows the plan with a run button; task mode needs a test command
 
   const single = fakeHost({ replies: [{ code: 0, out: "fix: awaiting_approval" }, USAGE] });
   const c2 = new ChatController(single);
-  await c2.send("fix the bug", "auto", "task", "");
-  assert.match(c2.session().messages.at(-1).text, /test command/);
-  assert.strictEqual(single.calls.length, 0);
   await c2.send("fix the bug", "auto", "task", "pytest -q");
   const file = Object.keys(single.files)[0];
   assert.match(single.files[file], /acceptance = \["pytest -q"\]/);
@@ -246,10 +243,11 @@ test("an empty test box uses the project's own test command when one is found", 
   const file = Object.keys(host.files)[0];
   assert.match(host.files[file], /acceptance = \["npm test"\]/);
   assert.ok(c.session().messages.some((m) => m.role === "system" && m.text.includes("npm test")));
-  const none = fakeHost();
+  const none = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
   none.suggestTest = () => null;
   const c2 = new ChatController(none);
-  await c2.send("fix the bug", "auto", "task", "");
-  assert.match(c2.session().messages.at(-1).text, /test command/);
-  assert.strictEqual(none.calls.length, 0);
+  await c2.send("write docs/USAGE.md", "auto", "task", "");
+  const f2 = Object.keys(none.files)[0];
+  assert.match(none.files[f2], /acceptance = \["git diff --check"\]/);
+  assert.ok(c2.session().messages.some((m) => m.role === "system" && m.text.includes("independent review")));
 });

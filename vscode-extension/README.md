@@ -21,9 +21,10 @@ icon in the left activity bar → Open AgentForge Chat.
   - **Plan · across repos**: in a multi-repo workspace, turns your request into a plan with a **Run this plan**
     button. Nothing runs before you click it.
   - **Task · isolated worktree**: changes code on branch `agentforge/<id>` in a separate worktree, runs your test
-    command, gets an independent review, and stops for you. Fill in the test command box (for example
-    `pytest -q` or `npm test`); if you leave it empty, the panel uses the project's own test command when it finds
-    one (`npm test`, `npm run build`, `python -m pytest -q`, `cargo test`, `go test ./...`). When the task is
+    command, gets an independent review, and stops for you. The test command box is optional (for example
+    `pytest -q` or `npm test`). Left empty, the panel uses the project's own test command when it finds one
+    (`npm test`, `npm run build`, `python -m pytest -q`, `cargo test`, `go test ./...`); when there is none (for
+    example a Markdown-only change), the task is checked by the independent review and `git diff --check` only. When the task is
     verified, click **Apply to my folder**: after you confirm, the branch is merged into the branch checked out in
     your folder. Nothing is pushed; `git reset --merge ORIG_HEAD` undoes it. Apply refuses when your folder has
     uncommitted changes, and a merge conflict leaves your folder unchanged. In a workspace, Task makes a plan first.

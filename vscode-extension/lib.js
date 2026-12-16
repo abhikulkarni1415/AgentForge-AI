@@ -393,3 +393,8 @@ function suggestTestCommand(root) {
 }
 
 Object.assign(module.exports, { suggestTestCommand });
+
+// The check used when a task has no test command at all (for example a Markdown file): conflict markers and
+// whitespace errors only. The independent review remains the main check.
+const NO_TEST_CHECK = "git diff --check";
+Object.assign(module.exports, { NO_TEST_CHECK });

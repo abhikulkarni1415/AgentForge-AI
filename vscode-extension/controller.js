@@ -321,6 +321,15 @@ class ChatController {
         this._add({ role: "system", text: `No test command given, so this task uses \`${guess}\` (found in this project).` });
       }
     }
+    if (!String(test || "").trim()) {
+      // Docs or other changes with no test to run: the independent review is the real check. `git diff --check`
+      // still fails on conflict markers and whitespace errors, so the task cannot pass on a broken file.
+      test = lib.NO_TEST_CHECK;
+      this._add({
+        role: "system",
+        text: "No test command found, so this task is checked by the independent review and `git diff --check` only.",
+      });
+    }
     let spec;
     try {
       spec = lib.taskToml(text, String(test || "").split(/\n|;;/), this.host.now());

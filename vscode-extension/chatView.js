@@ -299,7 +299,7 @@ class ChatViewProvider {
     <div id="status"></div>
     <div class="composer">
       <textarea id="prompt" rows="2" placeholder="Ask AgentForge…  (Enter to send, Shift+Enter for a new line, / for commands)"></textarea>
-      <div class="test"><input id="test" placeholder="Test command that proves the task works, e.g. pytest -q or npm test"></div>
+      <div class="test"><input id="test" placeholder="Test command (optional). Empty: the project\u2019s own tests, or review only"></div>
       <div class="row">
         <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
         <select id="mode" title="Mode">
