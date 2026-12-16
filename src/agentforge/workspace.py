@@ -6,6 +6,8 @@ import fnmatch
 import subprocess
 from pathlib import Path
 
+from .reviewdiff import REVIEW_BUDGET, SMALL_DIFF, budget_diff
+
 
 class GitError(RuntimeError):
     pass
@@ -67,6 +69,23 @@ class Workspace:
 
     def diff(self, base_commit: str, max_chars: int = 60000) -> str:
         return git(self.path, "diff", base_commit, "HEAD")[:max_chars]
+
+    def review_diff(self, base_commit: str, budget: int = REVIEW_BUDGET, small: int = SMALL_DIFF) -> str:
+        """The diff as the reviewer sees it: whole when small, otherwise budgeted (see ``reviewdiff``)."""
+        full = git(
+            self.path,
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base_commit,
+            "HEAD",
+        )
+        stat = "" if len(full) <= small else git(self.path, "diff", "--stat=200", base_commit, "HEAD")
+        return budget_diff(full, stat, small=small, budget=budget, where=f"the worktree {self.path}")
 
     def remove(self) -> None:
         if self.path.exists():

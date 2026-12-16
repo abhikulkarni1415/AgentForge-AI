@@ -24,6 +24,12 @@ shares at least two meaningful words with the objective and ranks within half of
 boilerplate (task, files, gates, review, merge, ...) never count, and a catch-all scope such as `**` matches nothing.
 `agentforge handoff search` stays lenient: any meaningful word may match.
 
+The reviewer gets a diff of up to 8,000 characters whole. A larger diff becomes the `git diff --stat` summary plus the
+full hunks of as many files as fit a 60,000-character budget. Lock files and generated or vendored files are left out.
+Files that touch auth, secrets, CI, permissions, crypto, containers or dependency manifests are always inlined.
+Every file left out is named, with the reason and its line counts, and the reviewer is told to open it read-only in the
+worktree. The secret scan still reads the full diff.
+
 Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
 
 ## Quick start

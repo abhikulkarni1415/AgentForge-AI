@@ -182,7 +182,7 @@ class Runner:
             reviewer, independent = router.pick_reviewer(spec, self.adapters, self.config, author)
         except router.NoProvider as exc:
             return "unavailable", f"no reviewer available ({exc}); a human must review branch {ws.branch}"
-        prompt = self._review_prompt(spec, ws.diff(base))
+        prompt = self._review_prompt(spec, ws.review_diff(base))
         res, sid = self._call(spec, "review", attempt, reviewer, prompt, ws.path, read_only=True)
         if not res.ok:
             self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")
@@ -254,7 +254,7 @@ class Runner:
                 "You are an independent code reviewer. You did not write this change. Do not edit files.",
                 f"Task objective:\n{spec.objective.strip()}",
                 "Acceptance commands (already passing):\n" + "\n".join(f"- {c}" for c in spec.acceptance),
-                f"Diff:\n```diff\n{diff}\n```",
+                f"Diff:\n{diff}",
                 "Check correctness, scope, security and missing tests. Ignore style nits. "
                 'Finish with one line of JSON only: {"verdict": "approve"} or '
                 '{"verdict": "changes", "issues": ["...", "..."]}.',

@@ -258,7 +258,7 @@ class WorkspaceRunner:
             row = self.ledger.task(spec.sub_id(r.name))
             ws = self._workspace(spec, r.name)
             parts.append(
-                f"### repository: {r.name}\n{ws.diff(row['base_commit'], max_chars=max_chars // len(spec.repos))}"
+                f"### repository: {r.name}\n{ws.review_diff(row['base_commit'], budget=max_chars // len(spec.repos))}"
             )
         return "\n\n".join(parts)
 
@@ -288,7 +288,7 @@ class WorkspaceRunner:
                 f"Parts:\n{parts}",
                 "Each repository already passes its own acceptance commands"
                 + (" and the cross-repository integration checks." if spec.integration else "."),
-                f"Combined diff:\n```diff\n{self._combined_diff(spec)}\n```",
+                f"Combined diff:\n{self._combined_diff(spec)}",
                 "Check that the repositories agree with each other (APIs, schemas, versions, names), and check "
                 "correctness, scope, security and missing tests. Ignore style nits. Name the repository for each "
                 'issue. Finish with one line of JSON only: {"verdict": "approve"} or '
