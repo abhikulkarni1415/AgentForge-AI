@@ -341,6 +341,10 @@ const NEXORA_ACTIONS = [
   { group: "M2 · Core", id: "index-search", label: "Search index", detail: "Find code in the local index", args: ["index", "search"], input: { prompt: "Search for", placeholder: "parse_config" }, inputSpread: true },
   { group: "M2 · Core", id: "context", label: "Context status", detail: "Context size and compaction state", args: ["context", "status"] },
   { group: "M2 · Core", id: "memory", label: "Recall memory", detail: "Search project memory", args: ["memory", "recall"], input: { prompt: "Recall about", placeholder: "database" }, inputSpread: true },
+  { group: "M2 · Core", id: "permissions", label: "Permission rules", detail: "Web/MCP/sandbox rules and which providers honour them", args: ["permissions"] },
+  { group: "M2 · Core", id: "mcp-servers", label: "MCP servers (client)", detail: "External MCP servers in [mcp_servers]", args: ["mcp-client", "servers"] },
+  { group: "M2 · Core", id: "mcp-tools", label: "MCP server tools", detail: "Starts the server and lists its tools (no model call)", args: ["mcp-client", "tools"], input: { prompt: "Server name", placeholder: "docs" } },
+  { group: "M2 · Core", id: "artifacts", label: "Artifacts", detail: "Every file Nexora created, with versions", args: ["artifact", "list"] },
   // M3 knowledge core
   { group: "M3 · Knowledge", id: "graph-status", label: "Knowledge graph status", args: ["graph", "status"] },
   { group: "M3 · Knowledge", id: "graph-update", label: "Update knowledge graph", detail: "Local, no call", args: ["graph", "update"] },

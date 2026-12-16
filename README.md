@@ -101,6 +101,24 @@ one's commit); a read-only agent makes one routed provider call; the reviewer se
 never the provider that wrote it. Approval steps stop the run: `workflow resume ... --agents --approve <step>`.
 `--max-agent-steps` (default 8) caps the agent steps of one run. VS Code: **Run a Workflow with Agents**.
 
+External MCP servers (Nexora as an MCP client), configured by the owner:
+
+```toml
+[mcp_servers.docs]
+command = ["npx", "-y", "@acme/docs-mcp"]  # no shell
+env = ["DOCS_TOKEN"]                        # variables passed through; values are never read or logged
+allow_tools = ["search"]                    # optional allow-list
+```
+
+`agentforge mcp-client tools docs` lists the tools; `agentforge mcp-client call docs search --args '{"q": "x"}'`
+calls one. A tool the server does not mark read-only needs `--yes`; output is returned as data; `[permissions]
+mcp = "deny"` blocks the client too.
+
+Task hooks run the owner's commands: `[hooks] pre_task = [...]` (task worktree, before the run; a failure pauses
+the task before any provider call), `post_task = [...]` (after the run, with `AGENTFORGE_TASK_STATUS`),
+`post_apply = [...]` (project folder, after `agentforge apply`). Hooks come from the project config, like
+acceptance commands: only use a config you trust.
+
 ## Quick start
 
 ```bash

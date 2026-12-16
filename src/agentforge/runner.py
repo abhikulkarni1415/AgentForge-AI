@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import cancel as C
 from . import gates as G
+from . import hooks
 from . import permissions, router
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
@@ -81,6 +82,20 @@ class Runner:
 
     # ---------------------------------------------------------------- main loop
     def _drive(self, spec) -> Outcome:
+        out = self._drive_core(spec)
+        row = self.ledger.task(spec.id)
+        if row is not None and row["worktree"] and Path(row["worktree"]).exists():
+            try:
+                ok, report = hooks.run(
+                    self.config, self.ledger, "post_task", spec.id, Path(row["worktree"]), out.status
+                )
+            except hooks.HookError as exc:
+                ok, report = False, str(exc)
+            if not ok:
+                out = Outcome(out.task_id, out.status, f"{out.detail} (post_task hook failed: {report[:300]})")
+        return out
+
+    def _drive_core(self, spec) -> Outcome:
         led, tid = self.ledger, spec.id
         ws = Workspace(self.config.root, tid, self.config.state_dir, branch=spec.branch)
         row = led.task(tid)
@@ -92,6 +107,13 @@ class Runner:
         steps = led.steps(tid)
         last_good = next((s["commit_sha"] for s in reversed(steps) if s["commit_sha"]), None)
         ws.reset_to(last_good or base)  # drop half-written edits from an interrupted step
+        try:
+            ok, report = hooks.run(self.config, led, "pre_task", tid, ws.path)
+        except hooks.HookError as exc:
+            ok, report = False, str(exc)
+        if not ok:
+            led.update_task(tid, status="paused")
+            return Outcome(tid, "paused", f"pre_task hook failed; no provider was called.\n{report}")
 
         if spec.kind != "coding":
             return self._text_task(spec, ws)

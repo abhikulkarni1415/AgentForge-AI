@@ -149,6 +149,41 @@ def cmd_cancel(args) -> int:
     return 0
 
 
+def cmd_mcp_client(args) -> int:
+    from . import mcp_client as M
+
+    cfg, _led = _open(_root(args))
+    try:
+        if args.action == "servers":
+            data = {
+                n: {"command": s["command"], "env": s["env"], "allow_tools": s["allow_tools"]}
+                for n, s in M.servers(cfg).items()
+            }
+            text = "\n".join(f"  {n:<16} {' '.join(d['command'])}" for n, d in data.items()) or "no [mcp_servers]"
+        elif args.action == "tools":
+            if not args.server:
+                sys.exit("error: name the server")
+            data = M.list_tools(cfg, args.server)
+            text = "\n".join(
+                f"  {t['name']:<28} {'read-only' if t['read_only'] else 'may change'}"
+                f"{'' if t['allowed'] else ' (not allowed)'}  {t['description'][:60]}"
+                for t in data
+            )
+        else:
+            if not (args.server and args.tool):
+                sys.exit("error: name the server and the tool")
+            arguments = json.loads(args.args) if args.args else {}
+            if not isinstance(arguments, dict):
+                sys.exit("error: --args must be a JSON object")
+            data = M.call_tool(cfg, args.server, args.tool, arguments, approve=args.yes)
+            text = f"[{data['data_notice']}]\n{data['text']}"
+    except (M.MCPError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _emit(data, args.json, text)
+    return 0 if not isinstance(data, dict) or data.get("ok", True) else 2
+
+
 def cmd_permissions(args) -> int:
     from . import capabilities
     from . import permissions as P
@@ -218,6 +253,14 @@ def cmd_apply(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(done.summary())
+    from . import hooks
+
+    try:
+        ok, report = hooks.run(cfg, led, "post_apply", args.task_id, root)
+    except hooks.HookError as exc:
+        ok, report = False, str(exc)
+    if report:
+        print(("post_apply hook: " if ok else "post_apply hook FAILED (the apply stays):\n") + report)
     return 0
 
 
@@ -860,6 +903,14 @@ def main(argv=None) -> int:
     cn = sub.add_parser("cancel", help="stop a task (background run ends now; a foreground run at its next step)")
     cn.add_argument("task_id")
     cn.set_defaults(fn=cmd_cancel)
+    mcl = sub.add_parser("mcp-client", help="use tools of MCP servers configured in [mcp_servers]")
+    mcl.add_argument("action", choices=["servers", "tools", "call"])
+    mcl.add_argument("server", nargs="?")
+    mcl.add_argument("tool", nargs="?")
+    mcl.add_argument("--args", help="call: tool arguments as a JSON object")
+    mcl.add_argument("--yes", action="store_true", help="call: approve a tool that is not marked read-only")
+    mcl.add_argument("--json", action="store_true")
+    mcl.set_defaults(fn=cmd_mcp_client)
     pm = sub.add_parser("permissions", help="show the [permissions] rules and which providers can honour them")
     pm.add_argument("--json", action="store_true")
     pm.set_defaults(fn=cmd_permissions)
