@@ -182,6 +182,11 @@ including Windows steps, is in [docs/MCP.md](docs/MCP.md).
 A worktree isolates source files, not your machine: commands run as you. What the Kernel enforces, what it does not,
 and how to recover are in [docs/SECURITY.md](docs/SECURITY.md).
 
+### Rebranding
+
+The planned move to the Nexora AI name is documented, but nothing has been renamed yet. The migration plan, the
+compatibility rules and the rollback guide are in [docs/REBRANDING.md](docs/REBRANDING.md).
+
 ## Development
 
 ```bash
