@@ -414,6 +414,24 @@ function wantsChange(text) {
 }
 Object.assign(module.exports, { wantsChange });
 
+// Artifact fast path: a request to create ONE new text-based file (txt, md, json, csv, html). Content inside a
+// fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
+// Edits of existing files, code files and several files stay a Task.
+const ARTIFACT_FILE = /(?:^|[\s"'`(])((?:[\w.-]+[\\/])*[\w.-]+\.(?:txt|md|markdown|json|csv|html?))(?=$|[\s"'`),:;!?]|\.(?:\s|$))/gi;
+const CREATE_WORDS = /\b(create|write|make|generate|new|save|banav\w*|tayar\w*|lih\w*)\b/i;
+const EDIT_WORDS = /\b(fix|change|update|edit|refactor|remove|delete|rename|move|replace|insert|append|modify|badal\w*)\b/i;
+const CODE_FILE = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|toml|ya?ml|sql|css|sh|ps1)\b/i;
+function artifactRequest(text) {
+  const t = String(text || "");
+  const fence = t.match(/```[^\n`]*\n([\s\S]*?)\n?```/);
+  const head = fence ? t.slice(0, fence.index) : t;
+  if (!wantsChange(head) || !CREATE_WORDS.test(head) || EDIT_WORDS.test(head) || CODE_FILE.test(head)) return null;
+  const files = [...new Set([...head.matchAll(ARTIFACT_FILE)].map((m) => m[1].replace(/\\/g, "/")))];
+  if (files.length !== 1) return null;
+  return { path: files[0], content: fence ? fence[1] + "\n" : null };
+}
+Object.assign(module.exports, { artifactRequest });
+
 // A request that only touches documentation (Markdown, text, README, docs/) needs no project test run.
 function docsOnly(text) {
   const t = String(text || "");

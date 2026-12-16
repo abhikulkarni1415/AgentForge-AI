@@ -106,6 +106,7 @@ class ClaudeAdapter(Adapter):
         main = _main_model(data.get("modelUsage"))
         mu = (data.get("modelUsage") or {}).get(main) if main else None
         compactions, pre_tokens = _compactions(stdout)
+        context_tokens = _last_context(stdout)
         return RunResult(
             ok=ok,
             text=str(data.get("result") or ""),
@@ -116,6 +117,7 @@ class ClaudeAdapter(Adapter):
             num_turns=as_int(data.get("num_turns")),
             compactions=compactions,
             compact_pre_tokens=pre_tokens,
+            context_tokens=context_tokens,
             usage_raw={**u, "total_cost_usd": data.get("total_cost_usd")} if u or data.get("total_cost_usd") else None,
             error=None if ok else str(data.get("result") or data.get("subtype") or stderr)[:500],
             raw=stdout,
@@ -138,6 +140,25 @@ def _compactions(stdout: str) -> tuple[int | None, int | None]:
             meta = obj.get("compact_metadata") or {}
             pre = as_int(meta.get("pre_tokens")) if isinstance(meta, dict) else pre
     return (count, pre) if count else (None, None)
+
+
+def _last_context(stdout: str) -> int | None:
+    """Context size of the last main-thread model call: the usage of the last `assistant` event in stream-json
+    output (input + cache read + cache creation). None in plain JSON mode, where only the summed usage exists."""
+    last = None
+    for line in (stdout or "").splitlines():
+        if '"assistant"' not in line:
+            continue
+        obj = _json_line(line)
+        if not obj or obj.get("type") != "assistant" or obj.get("parent_tool_use_id"):
+            continue
+        u = (obj.get("message") or {}).get("usage")
+        if isinstance(u, dict) and as_int(u.get("input_tokens")) is not None:
+            last = sum(
+                as_int(u.get(k)) or 0
+                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            )
+    return last
 
 
 def _main_model(model_usage) -> str | None:
