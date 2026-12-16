@@ -163,6 +163,58 @@
         sel.appendChild(o);
       });
     sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "auto";
+    renderModelPickers();
+  }
+
+  // Model and effort apply to Ask messages sent to one named provider. Auto leaves the choice to the router.
+  function renderModelPickers() {
+    const name = $("#provider").value;
+    const p = state.providers.find((x) => x.name === name);
+    const model = $("#model");
+    const effort = $("#effort");
+    const picks = (vscode.getState() || {}).picks || {};
+    const mine = picks[name] || {};
+    $("#model-list").innerHTML = "";
+    effort.innerHTML = '<option value="">effort</option>';
+    if (!p) {
+      model.value = "";
+      model.disabled = true;
+      effort.disabled = true;
+      return;
+    }
+    (p.models || []).forEach((id) => {
+      const o = document.createElement("option");
+      o.value = id;
+      $("#model-list").appendChild(o);
+    });
+    (p.efforts || []).forEach((lvl) => {
+      const o = document.createElement("option");
+      o.value = lvl;
+      o.textContent = lvl;
+      effort.appendChild(o);
+    });
+    model.disabled = !p.model_select;
+    model.value = p.model_select ? mine.model || "" : "";
+    effort.disabled = !(p.efforts || []).length;
+    effort.value = (p.efforts || []).includes(mine.effort) ? mine.effort : "";
+  }
+
+  function savePicks() {
+    const st = vscode.getState() || {};
+    const picks = { ...(st.picks || {}) };
+    picks[$("#provider").value] = { model: $("#model").value.trim(), effort: $("#effort").value };
+    vscode.setState({ ...st, picks });
+  }
+
+  function renderContext(c) {
+    const el = $("#context");
+    if (!c || !c.window || c.context_tokens === null || c.context_tokens === undefined) {
+      el.textContent = "";
+      return;
+    }
+    const pct = Math.round((100 * c.context_tokens) / c.window);
+    el.textContent = `Context ${pct}% of ${tokens(c.window)}` + (c.resets ? ` · ${c.resets} fresh start(s)` : "");
+    el.className = pct >= 60 ? "warn" : "";
   }
 
   function setBusy(on, label, since) {
@@ -190,6 +242,8 @@
       type: "send",
       text,
       provider: $("#provider").value,
+      model: $("#model").disabled ? "" : $("#model").value.trim(),
+      effort: $("#effort").disabled ? "" : $("#effort").value,
       mode: $("#mode").value,
       test: "",
     });
@@ -217,7 +271,12 @@
   $("#mode").addEventListener("change", () => {
     vscode.setState({ ...vscode.getState(), mode: $("#mode").value });
   });
-  $("#provider").addEventListener("change", () => vscode.setState({ ...vscode.getState(), provider: $("#provider").value }));
+  $("#provider").addEventListener("change", () => {
+    vscode.setState({ ...vscode.getState(), provider: $("#provider").value });
+    renderModelPickers();
+  });
+  $("#model").addEventListener("change", savePicks);
+  $("#effort").addEventListener("change", savePicks);
   $("#session").addEventListener("change", () => vscode.postMessage({ type: "switchSession", id: $("#session").value }));
   $("#new").addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
   $("#delete").addEventListener("click", () => vscode.postMessage({ type: "deleteSession", id: state.current }));
@@ -365,6 +424,8 @@
       toast(m.text);
     } else if (m.type === "showTab") {
       showTab(m.tab);
+    } else if (m.type === "context") {
+      renderContext(m.data);
     }
   });
 

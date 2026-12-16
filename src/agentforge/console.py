@@ -44,6 +44,14 @@ EFFORTS = ("low", "medium", "high")
 TOOLS_RE = re.compile(r"^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$")
 
 
+def effort_levels(adapter) -> tuple:
+    """The effort levels an adapter declares (its `reasoning` capability), else none."""
+    cap = adapter.declared().get("reasoning") if hasattr(adapter, "declared") else None
+    if cap is None or cap.status != "supported":
+        return ()
+    return tuple(cap.values) or EFFORTS
+
+
 def chat_settings(name: str, pc) -> dict:
     """The chat speed settings in force for one provider: its own values first, then the defaults above."""
     ptype = pc.extra.get("type", name)
@@ -375,6 +383,8 @@ def chat(
     session: str | None = None,
     resume: str | None = None,
     on_event: Callable[[dict], None] | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> dict:
     """One read-only turn with a provider, in the project folder. Usage is recorded under task chat-<session>.
 
@@ -406,6 +416,16 @@ def chat(
         raise ConsoleError(f"provider '{provider}' cannot be used: {why}")
     pc = config.providers[provider]
     speed = chat_settings(provider, pc)
+    # Per-message choices from the panel's model and effort pickers win over the provider's chat settings.
+    if model and model not in ("auto", "default"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,120}", model):
+            raise ConsoleError(f"invalid model id {model!r}")
+        speed["model"] = model
+    if effort and effort != "default":
+        levels = effort_levels(adapters[provider])
+        if effort not in levels:
+            raise ConsoleError(f"{provider} has no effort level {effort!r} (levels: {', '.join(levels) or 'none'})")
+        speed["effort"] = effort
     # Bounded sessions: a long resumed conversation starts fresh (with a short handoff) before the provider's own
     # auto-compaction starts thrashing; a fresh session that refills at once stops instead of looping.
     guard = ChatGuard(config.state_dir, f"{sid}-{provider}")

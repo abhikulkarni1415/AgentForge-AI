@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from . import router
+from . import capabilities, router
 from .adapters.contract import SUPPORTED
 from .console import classify_chat
 from .sensitivity import allowed, classify, project_policy
@@ -170,6 +170,7 @@ def route(
     need_edit: bool = False,
     exclude: tuple = (),
     content_level: str | None = None,
+    requires: tuple = (),
 ) -> Decision:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
@@ -202,6 +203,9 @@ def route(
             return f"{name} is excluded"
         if need_edit and not getattr(adapters[name], "can_edit", False):
             return f"{name} cannot edit files"
+        lacking = capabilities.missing(adapters[name], requires, config)
+        if lacking:
+            return f"{name} lacks {', '.join(lacking)}"
         if not router.eligible(name, adapters, config, spec):
             pc, ad = config.providers[name], adapters[name]
             if (pc.paid or ad.paid) and not allow_paid:

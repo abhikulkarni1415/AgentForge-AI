@@ -71,3 +71,8 @@ label.switch { display: inline-flex; gap: 4px; align-items: center; cursor: poin
 .msg details.activity summary { cursor: pointer; }
 .msg .cursor { animation: blink 1s steps(2) infinite; opacity: 0.7; }
 @keyframes blink { 50% { opacity: 0; } }
+
+#model { width: 9em; min-width: 0; }
+#effort { width: auto; }
+#context { margin-left: 8px; opacity: 0.8; }
+#context.warn { color: var(--vscode-editorWarning-foreground); opacity: 1; }

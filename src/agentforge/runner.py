@@ -113,7 +113,7 @@ class Runner:
         author = None
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             try:
-                author = router.pick("coding", spec, self.adapters, self.config, need_edit=True)
+                author = self._pick_author(spec)
             except router.NoProvider as exc:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
@@ -168,6 +168,25 @@ class Runner:
         )
 
     # ---------------------------------------------------------------- pieces
+    def _pick_author(self, spec) -> str:
+        """The coding author through the one routing policy; the decision is kept in the ledger."""
+        history, note = None, None
+        if router.unified(self.config) and not spec.provider:
+            from .m4 import adaptive_history
+
+            history, note = adaptive_history(
+                self.config, self.ledger, spec.objective, list(dict.fromkeys(self.config.routing.get("coding", [])))
+            )
+        explain: list[str] = []
+        try:
+            return router.pick(
+                "coding", spec, self.adapters, self.config, need_edit=True, history=history, explain=explain
+            )
+        finally:
+            if note:
+                explain.append(note)
+            self.ledger.event(spec.id, "route.decision", role="coding", explanation=explain[-12:])
+
     def _resumable(self, prev, provider) -> str | None:
         """The session a retry by `provider` continues: only its own last finished author session, if it can resume."""
         if not prev or prev[0] != provider or not prev[1]:

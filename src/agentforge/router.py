@@ -1,4 +1,9 @@
-"""Rule-based provider routing. Never falls back to a paid provider unless the task allows it."""
+"""Provider routing for `run`, `chat` and multi-repo tasks. Never falls back to a paid provider unless allowed.
+
+Since M5 Batch 1 there is one routing policy: `pick()` asks `routing_policy.route()` (data sharing before
+preferences, paid gate, unattended verification, required capabilities, optional M4 history), so `run` and `ask`
+decide the same way. `[routing_policy] run_router = "legacy"` restores the M1 configured-order picker.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +22,59 @@ def eligible(name, adapters, config, spec, exclude=()) -> bool:
     return ad.available()
 
 
-def pick(role: str, spec, adapters, config, exclude=(), need_edit: bool = False) -> str:
+def unified(config) -> bool:
+    table = config.table("routing_policy") if hasattr(config, "table") else {}
+    return str(table.get("run_router", "unified")).lower() != "legacy"
+
+
+def pick(
+    role: str,
+    spec,
+    adapters,
+    config,
+    exclude=(),
+    need_edit: bool = False,
+    *,
+    requires: tuple = (),
+    history: dict | None = None,
+    explain: list | None = None,
+) -> str:
+    """The provider for `role`. `explain`, when given, receives the routing explanation lines."""
+    if not unified(config):
+        name = _legacy_pick(role, spec, adapters, config, exclude, need_edit)
+        if explain is not None:
+            explain.append(f"legacy router chose {name}")
+        return name
+    from .routing_policy import route
+
+    objective = getattr(spec, "objective", "") or ""
+    common = dict(
+        role=role,
+        mode="manual",  # effort stays the provider's configured default, as before
+        allow_paid=bool(getattr(spec, "allow_paid", False)),
+        from_repository=True,
+        need_edit=need_edit,
+        exclude=tuple(exclude),
+        requires=tuple(requires),
+    )
+    explicit = getattr(spec, "reviewer", None) if role == "review" else getattr(spec, "provider", None)
+    tried: list[str] = []
+    if explicit and explicit not in exclude:
+        d = route(objective, config, adapters, provider=explicit, **common)
+        if not d.refused:
+            if explain is not None:
+                explain.extend(d.explanation)
+            return d.provider
+        tried.append(d.refused)
+    d = route(objective, config, adapters, history=history, **common)
+    if explain is not None:
+        explain.extend(d.explanation)
+    if d.refused:
+        raise NoProvider("; ".join([*tried, d.refused]))
+    return d.provider
+
+
+def _legacy_pick(role: str, spec, adapters, config, exclude=(), need_edit: bool = False) -> str:
     candidates = []
     if role != "review" and spec.provider:
         candidates.append(spec.provider)

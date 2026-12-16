@@ -75,7 +75,10 @@ class ChatController {
         await this.refreshUsage();
         return;
       case "send":
-        return this.send(msg.text, msg.provider || "auto", msg.mode || "ask", msg.test || "");
+        return this.send(msg.text, msg.provider || "auto", msg.mode || "ask", msg.test || "", {
+          model: msg.model || "",
+          effort: msg.effort || "",
+        });
       case "stop":
         return this.stop();
       case "newSession":
@@ -119,7 +122,10 @@ class ChatController {
     } else {
       const res = await this._cli(["providers", "--json"]);
       const rows = lib.parseJson(res.out);
-      this.providers = Array.isArray(rows) ? rows : [];
+      // Capability registry and model registry: local reads only, no provider call.
+      const reg = lib.parseJson((await this._cli(["providers", "registry", "--json"])).out);
+      const models = lib.parseJson((await this._cli(["models", "list", "--json"])).out);
+      this.providers = lib.withPickers(Array.isArray(rows) ? rows : [], reg, models);
     }
     this.host.post({ type: "providers", rows: this.providers });
   }
@@ -144,7 +150,7 @@ class ChatController {
   }
 
   // ---------------------------------------------------------------- sending
-  async send(text, provider, mode, test) {
+  async send(text, provider, mode, test, picks = {}) {
     text = String(text || "").trim();
     if (!text || this.current) return;
     if (this.host.projectState() === "off") {
@@ -159,14 +165,14 @@ class ChatController {
       // Questions get a read-only answer. A request to change something runs as a Task in a worktree and, once
       // verified (tests and independent review), is applied to the folder without another click. Choosing Auto
       // is the owner's standing consent for that merge; nothing is ever pushed.
-      if (!lib.wantsChange(text)) return this.ask(text, provider);
+      if (!lib.wantsChange(text)) return this.ask(text, provider, picks);
       if (this.host.projectState() === "workspace") return this.plan(text);
       const art = this.host.fileExists ? lib.artifactRequest(text) : null;
       if (art && !this.host.fileExists(art.path)) return this.artifact(text, art, provider);
       this._add({ role: "system", text: "Auto: this asks for a change, so it runs as a Task and is applied when verified." });
       return this.task(text, test, true);
     }
-    return this.ask(text, provider);
+    return this.ask(text, provider, picks);
   }
 
   async slash({ command, rest }, provider, test) {
@@ -214,7 +220,7 @@ class ChatController {
     this.host.post({ type: "busy", on: false });
   }
 
-  async ask(text, provider) {
+  async ask(text, provider, picks = {}) {
     this._add({ role: "user", text });
     const s = this.session();
     // "auto" keeps talking to the provider that answered last when it has a session to continue.
@@ -223,6 +229,9 @@ class ChatController {
     const chosen = sticky ? s.lastProvider : provider;
     const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--stream"];
     if (s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
+    // The model and effort pickers only apply to a provider the user named (Auto lets the router choose).
+    if (provider !== "auto" && picks.model) args.push("--model", picks.model);
+    if (provider !== "auto" && picks.effort) args.push("--effort", picks.effort);
     this._begin(chosen === "auto" ? "AgentForge" : chosen);
     const started = this.host.now();
     const live = this._add({ role: "assistant", text: "", provider: chosen === "auto" ? "" : chosen, live: true, activity: [] });
@@ -281,6 +290,7 @@ class ChatController {
     } else if (!data.ok) {
       Object.assign(live, { role: "error", text: data.error || "The provider failed.", provider: data.provider });
     } else {
+      if (data.context) this.host.post({ type: "context", data: data.context });
       if (data.session_id) s.providerSessions[data.provider] = data.session_id;
       s.lastProvider = data.provider;
       Object.assign(live, {

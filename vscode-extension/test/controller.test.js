@@ -332,3 +332,53 @@ test("auto mode: one new txt/md/json/csv/html file takes the artifact fast path"
   await new ChatController(exists).send("create notes.txt", "auto", "auto", "");
   assert.strictEqual(exists.calls[0].args[0], "run", "an existing file is changed by a Task, not regenerated");
 });
+
+test("model and effort pickers go to a named provider only, and the context gauge is posted", async () => {
+  const done = {
+    code: 0,
+    out: lines({
+      type: "done", ok: true, text: "ok", provider: "claude", session_id: "s1",
+      context: { turns: 1, context_tokens: 50000, window: 200000, native_compactions: 0, resets: 0 },
+    }),
+  };
+  const host = fakeHost({ replies: [done, USAGE, CHAT_OK("claude", "s2"), USAGE] });
+  const c = new ChatController(host);
+  await c.send("explain", "claude", "ask", "", { model: "sonnet", effort: "high" });
+  const a = host.calls[0].args;
+  assert.strictEqual(a[a.indexOf("--model") + 1], "sonnet");
+  assert.strictEqual(a[a.indexOf("--effort") + 1], "high");
+  assert.deepStrictEqual(host.posted.find((m) => m.type === "context").data.window, 200000);
+  await c.send("again", "auto", "ask", "", { model: "sonnet", effort: "high" });
+  const b = host.calls[2].args;
+  assert.ok(!b.includes("--model") && !b.includes("--effort"), "Auto never forwards picker values");
+});
+
+test("providers refresh adds picker data from the capability and model registries", async () => {
+  const rows = [{ name: "claude", enabled: true, supported: true }, { name: "agy", enabled: true, supported: true }];
+  const reg = [
+    { name: "claude", capabilities: { "reasoning.effort": { status: "supported", values: ["low", "high"] }, "model.select": { status: "supported" } } },
+    { name: "agy", capabilities: { "reasoning.effort": { status: "unsupported" }, "model.select": { status: "supported" } } },
+  ];
+  const models = [
+    { provider: "agy", model_id: "m-1", enabled: true, lifecycle: "active" },
+    { provider: "agy", model_id: "m-old", enabled: true, lifecycle: "retired" },
+  ];
+  const host = fakeHost({
+    replies: [{ code: 0, out: JSON.stringify(rows) }, { code: 0, out: JSON.stringify(reg) }, { code: 0, out: JSON.stringify(models) }],
+  });
+  const c = new ChatController(host);
+  await c.refreshProviders();
+  assert.deepStrictEqual(host.calls.map((x) => x.args.slice(0, 2)), [["providers", "--json"], ["providers", "registry"], ["models", "list"]]);
+  const out = host.posted.find((m) => m.type === "providers").rows;
+  assert.deepStrictEqual(out[0].efforts, ["low", "high"]);
+  assert.deepStrictEqual(out[1].efforts, []);
+  assert.deepStrictEqual(out[1].models, ["m-1"]);
+});
+
+test("an older CLI without the registry leaves the pickers off instead of guessing", () => {
+  const out = lib.withPickers([{ name: "claude" }], null, null);
+  assert.deepStrictEqual(out[0].efforts, []);
+  assert.strictEqual(out[0].model_select, false);
+  const codex = lib.withPickers([{ name: "codex" }], [{ name: "codex", capabilities: { "reasoning.effort": { status: "supported" } } }], []);
+  assert.deepStrictEqual(codex[0].efforts, ["low", "medium", "high"]);
+});

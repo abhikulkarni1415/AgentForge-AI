@@ -78,7 +78,27 @@ function anyRunning(tasks) {
   return tasks.some((t) => t.status === "running");
 }
 
+// Add the model and effort choices the panel's pickers offer, from `providers registry --json` (capabilities)
+// and `models list --json` (model registry). Unknown or missing data leaves the pickers off, never guessed.
+const DEFAULT_EFFORTS = ["low", "medium", "high"];
+function withPickers(rows, registry, models) {
+  const caps = new Map((Array.isArray(registry) ? registry : []).map((r) => [r.name, r.capabilities || {}]));
+  const list = Array.isArray(models) ? models : [];
+  return rows.map((r) => {
+    const c = caps.get(r.name) || {};
+    const eff = c["reasoning.effort"] || {};
+    const sel = c["model.select"] || {};
+    const efforts = eff.status === "supported" ? (eff.values && eff.values.length ? eff.values : DEFAULT_EFFORTS) : [];
+    const ids = list
+      .filter((m) => m.provider === r.name && m.enabled !== false && m.lifecycle !== "retired")
+      .map((m) => m.model_id || m.id)
+      .filter(Boolean);
+    return { ...r, efforts, model_select: sel.status === "supported", models: [...new Set(ids)] };
+  });
+}
+
 module.exports = {
+  withPickers,
   DONE,
   ICONS,
   RESUMABLE,

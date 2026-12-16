@@ -327,12 +327,16 @@ class ChatViewProvider {
           <option value="task">Task · isolated worktree</option>
         </select>
         <select id="provider" title="Provider"><option value="auto">Auto</option></select>
+        <input id="model" list="model-list" placeholder="model" title="Model for Ask (pick a provider first; empty = its default)" disabled>
+        <datalist id="model-list"></datalist>
+        <select id="effort" title="Reasoning effort for Ask (pick a provider first)" disabled><option value="">effort</option></select>
         <span class="spacer"></span>
         <button class="primary" id="send" title="Send (Enter)">↑</button>
       </div>
     </div>
     <div class="footer">
       <button id="tokens" title="Who used how many tokens">Tokens: —</button>
+      <span id="context" title="How full the provider's context window was after the last answer"></span>
       <span class="spacer"></span><span>Merging stays with you</span>
     </div>
   </section>

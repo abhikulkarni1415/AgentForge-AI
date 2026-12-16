@@ -110,8 +110,15 @@ def cmd_run(args) -> int:
     out = Runner(cfg, led, adapters, context_fn=pipe.task_context if pipe else None).run(spec)
     if pipe is not None:
         pipe.record_task_outcome(spec, out)
+    _capture(cfg, led, out.task_id)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+def _capture(cfg, led, task_id) -> None:
+    from .m4 import capture_experience
+
+    capture_experience(cfg, led, task_id)
 
 
 def cmd_resume(args) -> int:
@@ -119,6 +126,7 @@ def cmd_resume(args) -> int:
     _guard(root)
     cfg, led = _open(root)
     out = Runner(cfg, led, build_adapters(cfg)).resume(args.task_id)
+    _capture(cfg, led, out.task_id)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
 
@@ -472,6 +480,8 @@ def cmd_chat(args) -> int:
             args.session,
             args.resume,
             on_event=emit if args.stream else None,
+            model=args.model,
+            effort=args.effort,
         )
     except ConsoleError as exc:
         res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
@@ -517,7 +527,7 @@ def cmd_providers(args) -> int:
 
     root = _ws_root(args)
     action = args.action or "list"
-    if action not in ("list", "capabilities") and not args.name:
+    if action not in ("list", "capabilities", "registry") and not args.name:
         sys.exit(f"error: `providers {action}` needs a provider name")
     if action == "add" and not (args.base_url and args.key_env):
         sys.exit("error: `providers add` needs --base-url and --key-env")
@@ -554,6 +564,14 @@ def cmd_providers(args) -> int:
         sys.exit(f"error: {exc}")
     cfg = Config.load(root)
     adapters = build_adapters(cfg)
+    if action == "registry":
+        from . import capabilities as CAPS
+
+        rows = CAPS.registry(cfg, adapters)
+        if args.name:
+            rows = [r for r in rows if r["name"] == args.name]
+        _emit(rows, args.json, CAPS.text(rows))
+        return 0
     if action == "capabilities":
         if args.name and args.name not in adapters:
             sys.exit(f"error: unknown provider '{args.name}'")
@@ -725,6 +743,8 @@ def main(argv=None) -> int:
     c.add_argument("--provider", default="auto")
     c.add_argument("--session", help="chat session name; usage is grouped under it")
     c.add_argument("--resume", help="provider session id to continue")
+    c.add_argument("--model", help="model id for this message (default: the provider's chat setting)")
+    c.add_argument("--effort", help="reasoning effort for this message, one of the provider's declared levels")
     c.add_argument("--json", action="store_true")
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
@@ -739,7 +759,9 @@ def main(argv=None) -> int:
     ar.set_defaults(fn=cmd_artifact)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
     pv.add_argument(
-        "action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities"]
+        "action",
+        nargs="?",
+        choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities", "registry"],
     )
     pv.add_argument("name", nargs="?")
     pv.add_argument("--base-url")

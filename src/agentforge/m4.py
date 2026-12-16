@@ -166,3 +166,24 @@ def adaptive_plan(config, ledger, request: str, root: Path | None = None, use_m3
         "agentforge failures / evolve suggest (when justified)",
     ]
     return out
+
+
+def capture_experience(config, ledger, task_id: str) -> str | None:
+    """Record one finished task as an experience right after it ends (M5 Batch 1). Never raises.
+
+    Runs only when M4 learning is on and not frozen, and `[m4] auto_capture` is not false. Returns the experience
+    id, or None when nothing was recorded. The same task recorded twice keeps one row (ExperienceStore.put).
+    """
+    try:
+        f = features4(config)
+        t = config.table("m4") if hasattr(config, "table") else {}
+        if not f["learning"] or f["frozen"] or t.get("auto_capture", True) is False:
+            return None
+        row = ledger.task(task_id)
+        if row is None or row["status"] not in ("completed", "awaiting_approval", "failed", "cancelled", "paused"):
+            return None
+        from .experience import ExperienceStore, from_task
+
+        return ExperienceStore.for_config(ledger, config).put(from_task(ledger, config, task_id))
+    except Exception:  # noqa: BLE001 - learning must never break a task
+        return None
