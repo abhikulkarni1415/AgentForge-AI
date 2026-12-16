@@ -16,7 +16,7 @@
 | Structured handoffs | Met | MEMORY_CACHE_HANDOFF.md |
 | Bounded escalation | Met | ROUTING.md |
 | Security and project isolation, data-sharing enforcement | Met (tests); 15 review findings fixed | SECURITY_REGRESSION.md |
-| Verified regression results | Met on Linux (282) and Windows (266 at `3bdc004`; re-check after fixes) | SECURITY_REGRESSION.md |
+| Verified regression results | Met on Linux (282) and Windows (281 + 1 skipped symlink test, at `e6152c5`) | SECURITY_REGRESSION.md |
 | Independent review | Done (Codex, read-only): 11 high + 4 medium, all fixed with tests | SECURITY_REGRESSION.md |
 | Reproducible token efficiency evaluation | Offline met; live run shows **no CLI token saving** | EVALUATION.md |
 | Stable runtime and candidate isolation | Documented; **owner to set up** | PIPELINE_BOOTSTRAP.md, Phase 1 doc |
