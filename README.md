@@ -71,6 +71,14 @@ Change them per provider with `agentforge providers speed NAME [--model M] [--tu
 `agentforge chat --stream` prints JSON lines as the provider works: `start`, `text` (answer deltas), `tool`
 (for example `Read src/app.py`), `turn`, `status`, and finally `done` with the answer, usage and `elapsed_s`.
 
+Chat with provider `auto` (the default) sorts each message without a model call. A short message (up to 200
+characters and 3 lines) with no sign of code goes to a provider that only answers text: the `chat` routing role
+when set (`[routing] chat = ["freellmapi"]`), otherwise text-only providers in `summaries` order. Everything
+else, and anything in doubt, goes to the `plan` providers, which can read the project. A switched-off, missing
+or paid provider is never picked this way, and a message that continues a session stays with that provider.
+The `start` and `done` events and the result carry `route`: `text`, `code`, or `null` for a provider named
+explicitly. The VS Code panel stays on the last provider only while that provider has a session to continue.
+
 ## Multi-repo workspace
 
 Use this when one change spans several repositories (for example an API, a web client and a shared library).

@@ -322,6 +322,45 @@ def _processed(u: Usage) -> int | None:
 
 
 # ---------------------------------------------------------------- chat
+_CODE_HINT = re.compile(
+    r"[@`/\\{}()\[\]<>=;|$#]"  # mentions, code, paths, brackets, operators
+    r"|\b\w+\.[a-z0-9]{1,5}\b"  # file names such as app.py or README.md
+    r"|\b(?:def|class|import|function|return|const|var|let|async|await|lambda|select|from)\b"
+    r"|\b(?:file|files|folder|dir|directory|repo|repository|code|codebase|bug|bugs|error|errors|exception|"
+    r"traceback|stack|test|tests|function|method|module|package|diff|commit|branch|merge|build|compile|"
+    r"install|deploy|config|script|refactor|implement|fix|debug|crash|line|lines|src|project|workspace)\b",
+    re.IGNORECASE,
+)
+CHAT_TEXT_MAX_CHARS = 200
+CHAT_TEXT_MAX_LINES = 3
+
+
+def classify_chat(prompt: str) -> str:
+    """Deterministic Auto chat route: "text" for a short message with no sign of code or files, else "code".
+
+    No model call. In doubt it says "code", which keeps the provider that can read the project."""
+    text = prompt.strip()
+    if len(text) > CHAT_TEXT_MAX_CHARS or text.count("\n") >= CHAT_TEXT_MAX_LINES:
+        return "code"
+    return "code" if _CODE_HINT.search(text) else "text"
+
+
+def _text_provider(record, adapters, config) -> str | None:
+    """First eligible provider for a text-only chat message, or None.
+
+    Order: routing role `chat` when set, else the providers that cannot edit files (summaries order first).
+    Eligibility is the router's, so a switched-off, missing or paid provider is never chosen this way."""
+    names = list(config.routing.get("chat") or [])
+    if not names:
+        text_only = [n for n, ad in adapters.items() if not getattr(ad, "can_edit", True)]
+        names = [n for n in config.routing.get("summaries", []) if n in text_only]
+        names += [n for n in text_only if n not in names]
+    for name in names:
+        if name in adapters and router.eligible(name, adapters, config, record):
+            return name
+    return None
+
+
 def chat(
     config,
     ledger,
@@ -342,12 +381,18 @@ def chat(
     record = TaskSpec(id=f"chat-{sid}", objective="Chat session from the VS Code panel", kind="research", tags=["chat"])
     if ledger.task(record.id) is None:
         ledger.create_task(record, status="completed")
+    route = None
     if provider in ("", "auto"):
-        role = "plan" if config.routing.get("plan") else "coding"
-        try:
-            provider = router.pick(role, record, adapters, config)
-        except router.NoProvider as exc:
-            raise ConsoleError(str(exc)) from exc
+        route = classify_chat(prompt)
+        # A resume id belongs to one provider, so a continued conversation never changes provider here.
+        picked = _text_provider(record, adapters, config) if route == "text" and resume is None else None
+        if picked is None:
+            role = "plan" if config.routing.get("plan") else "coding"
+            try:
+                picked = router.pick(role, record, adapters, config)
+            except router.NoProvider as exc:
+                raise ConsoleError(str(exc)) from exc
+        provider = picked
     elif provider not in adapters:
         raise ConsoleError(f"unknown provider '{provider}'")
     elif not router.eligible(provider, adapters, config, record):
@@ -372,7 +417,7 @@ def chat(
         on_event=on_event,
     )
     if on_event is not None:
-        on_event({"type": "start", "provider": provider, "model": speed["model"]})
+        on_event({"type": "start", "provider": provider, "model": speed["model"], "route": route})
     setup_s = round(time.monotonic() - started, 2)
     res = adapters[provider].run(req)
     provider_s = time.monotonic()
@@ -394,6 +439,7 @@ def chat(
         "ok": res.ok,
         "text": res.text,
         "provider": provider,
+        "route": route,
         "session_id": res.session_id,
         "model": res.model or speed["model"],
         "elapsed_s": round(time.monotonic() - started, 1),

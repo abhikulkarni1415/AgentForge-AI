@@ -206,8 +206,10 @@ class ChatController {
   async ask(text, provider) {
     this._add({ role: "user", text });
     const s = this.session();
-    // "auto" keeps talking to the provider that answered last, so the conversation can continue.
-    const chosen = provider === "auto" ? s.lastProvider || "auto" : provider;
+    // "auto" keeps talking to the provider that answered last when it has a session to continue.
+    // A stateless answer (no session id) leaves the choice to the Kernel's Auto classifier again.
+    const sticky = provider === "auto" && s.lastProvider && s.providerSessions[s.lastProvider];
+    const chosen = sticky ? s.lastProvider : provider;
     const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--stream"];
     if (s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
     this._begin(chosen === "auto" ? "AgentForge" : chosen);

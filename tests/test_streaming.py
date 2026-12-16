@@ -207,7 +207,7 @@ def test_cli_chat_stream_protocol(repo, tmp_path, monkeypatch, capsys):
     _stub(monkeypatch, bindir, "claude", CLAUDE_STREAM)
     assert main(["-C", str(repo), "chat", "why", "--provider", "claude", "--session", "s", "--stream"]) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert events[0] == {"type": "start", "provider": "claude", "model": "sonnet"}
+    assert events[0] == {"type": "start", "provider": "claude", "model": "sonnet", "route": None}
     assert {"type": "tool", "name": "Read", "detail": "src/calc.py"} in events
     done = events[-1]
     assert done["type"] == "done" and done["ok"] and done["text"] == "add() subtracts."

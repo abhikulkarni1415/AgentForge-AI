@@ -60,6 +60,17 @@ test("ask sends the prompt on stdin and continues the provider session", async (
   assert.strictEqual(host.saved.sessions[0].messages.length, 4); // persisted
 });
 
+test("auto does not stick to a provider that gave no session, so the next message is classified again", async () => {
+  const host = fakeHost({ replies: [CHAT_OK("freellmapi", null), USAGE, CHAT_OK("claude", "abc"), USAGE] });
+  const c = new ChatController(host);
+  await c.send("hi", "auto", "ask");
+  await c.send("explain src/app.py", "auto", "ask");
+  const second = host.calls[2].args;
+  assert.strictEqual(second[second.indexOf("--provider") + 1], "auto");
+  assert.ok(!second.includes("--resume"));
+  assert.strictEqual(c.session().lastProvider, "claude");
+});
+
 test("errors, off state and stop are shown, not swallowed", async () => {
   const off = fakeHost({ state: "off" });
   const c0 = new ChatController(off);

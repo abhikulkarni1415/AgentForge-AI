@@ -6,7 +6,15 @@ from conftest import make_config
 from agentforge.adapters import FakeAdapter, FakeStep, build_adapters
 from agentforge.cli import main
 from agentforge.config import Config
-from agentforge.console import ConsoleError, add_provider, chat, provider_rows, set_enabled, usage_summary
+from agentforge.console import (
+    ConsoleError,
+    add_provider,
+    chat,
+    classify_chat,
+    provider_rows,
+    set_enabled,
+    usage_summary,
+)
 from agentforge.usage import Usage
 
 
@@ -33,6 +41,79 @@ def test_chat_refuses_switched_off_or_unknown_provider(repo):
         chat(cfg, led, {"author": FakeAdapter()}, "hi", provider="nope")
     with pytest.raises(ConsoleError):
         chat(cfg, led, {"author": FakeAdapter()}, "   ")
+
+
+CHEAP = '\n[providers.cheap]\ntype = "fake"\nenabled = true\nrole = "summaries"\n'
+
+
+def _auto_setup(repo, extra=""):
+    cfg, led = make_config(repo, CHEAP + extra)
+    cfg.routing["plan"] = ["author"]
+    cheap = FakeAdapter(script=[FakeStep(text="cheap")] * 3, name="cheap")
+    cheap.can_edit = False
+    author = FakeAdapter(script=[FakeStep(text="author")] * 3)
+    return cfg, led, {"author": author, "cheap": cheap}
+
+
+@pytest.mark.parametrize("prompt", ["hi", "What is the capital of France?", "thanks, that helps"])
+def test_classify_chat_text(prompt):
+    assert classify_chat(prompt) == "text"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "@README.md what is this",
+        "explain src/app.py",
+        "fix the bug",
+        "def f(): pass",
+        "why does it crash",
+        "x " * 150,
+        "a\nb\nc\nd",
+    ],
+)
+def test_classify_chat_code(prompt):
+    assert classify_chat(prompt) == "code"
+
+
+def test_auto_sends_plain_text_to_a_text_only_provider(repo):
+    cfg, led, ads = _auto_setup(repo)
+    cfg.routing["summaries"] = ["cheap"]
+    events = []
+    res = chat(cfg, led, ads, "hi", session="s1", on_event=events.append)
+    assert res["provider"] == "cheap" and res["route"] == "text" and res["text"] == "cheap"
+    assert events[0]["type"] == "start" and events[0]["route"] == "text" and events[0]["provider"] == "cheap"
+    res = chat(cfg, led, ads, "explain src/app.py", session="s1")
+    assert res["provider"] == "author" and res["route"] == "code"
+
+
+def test_auto_text_route_uses_the_chat_role_when_set(repo):
+    cfg, led, ads = _auto_setup(repo)
+    cfg.routing["chat"] = ["author"]
+    res = chat(cfg, led, ads, "hi", session="s1")
+    assert res["provider"] == "author" and res["route"] == "text"
+
+
+def test_explicit_provider_is_never_rerouted(repo):
+    cfg, led, ads = _auto_setup(repo)
+    res = chat(cfg, led, ads, "hi", provider="author", session="s1")
+    assert res["provider"] == "author" and res["route"] is None
+
+
+def test_auto_text_route_skips_switched_off_or_paid_provider(repo):
+    cfg, led, ads = _auto_setup(repo)
+    cfg.providers["cheap"].enabled = False
+    assert chat(cfg, led, ads, "hi", session="s1")["provider"] == "author"
+    cfg.providers["cheap"].enabled = True
+    cfg.providers["cheap"].paid = True
+    assert chat(cfg, led, ads, "hi", session="s1")["provider"] == "author"
+
+
+def test_auto_with_resume_keeps_the_planning_route(repo):
+    cfg, led, ads = _auto_setup(repo)
+    res = chat(cfg, led, ads, "hi", session="s1", resume="fake-1")
+    assert res["provider"] == "author" and res["route"] == "text"
+    assert ads["cheap"].calls == []
 
 
 def test_unknown_usage_stays_unknown(repo):
