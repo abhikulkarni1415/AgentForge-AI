@@ -34,6 +34,7 @@ class RunRequest:
     # Chat speed options. Adapters ignore what their CLI does not support.
     effort: str | None = None  # low | medium | high
     fast_start: bool = False  # skip loading MCP servers etc. where the CLI allows it
+    tools: str | None = None  # built-in tools: None = the CLI's default set; "" = none; "A,B" = only these
     # When set, the adapter streams: it calls on_event({"type": "text"|"tool", ...}) while the provider works.
     on_event: Callable[[dict], None] | None = field(default=None, repr=False, compare=False)
 

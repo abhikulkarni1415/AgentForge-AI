@@ -31,17 +31,19 @@ class ConsoleError(ValueError):
 # provider's normal settings. Each value can be changed per provider with `providers speed`.
 CHAT_DEFAULTS = {
     "*": {"chat_max_turns": 8},
-    "claude": {"chat_model": "sonnet", "chat_fast_start": True},
+    # Chat answers questions about the code; it needs to read and search, not to edit or run commands.
+    "claude": {"chat_model": "sonnet", "chat_fast_start": True, "chat_tools": "Read,Grep,Glob"},
     "codex": {"chat_effort": "low"},
 }
 EFFORTS = ("low", "medium", "high")
+TOOLS_RE = re.compile(r"^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$")
 
 
 def chat_settings(name: str, pc) -> dict:
     """The chat speed settings in force for one provider: its own values first, then the defaults above."""
     ptype = pc.extra.get("type", name)
     merged = {**CHAT_DEFAULTS["*"], **CHAT_DEFAULTS.get(ptype, {})}
-    for key in ("chat_model", "chat_max_turns", "chat_effort", "chat_fast_start"):
+    for key in ("chat_model", "chat_max_turns", "chat_effort", "chat_fast_start", "chat_tools"):
         if key in pc.extra:
             merged[key] = pc.extra[key]
     # A model pinned with `providers set --model` wins over the built-in chat default, not over chat_model.
@@ -51,11 +53,15 @@ def chat_settings(name: str, pc) -> dict:
         merged.pop("chat_model")
     if merged.get("chat_effort") in ("", "default"):
         merged.pop("chat_effort")
+    # "default" means the CLI's own full tool set; "" means no tools at all.
+    if merged.get("chat_tools") == "default":
+        merged.pop("chat_tools")
     return {
         "model": merged.get("chat_model"),
         "max_turns": int(merged["chat_max_turns"]) if merged.get("chat_max_turns") else None,
         "effort": merged.get("chat_effort"),
         "fast_start": bool(merged.get("chat_fast_start", False)),
+        "tools": merged.get("chat_tools"),
     }
 
 
@@ -66,8 +72,11 @@ def set_chat_speed(
     max_turns: int | None = None,
     effort: str | None = None,
     fast_start: bool | None = None,
+    tools: str | None = None,
 ) -> None:
-    """Change the chat speed settings of one provider. "default" removes a value so the built-in default applies."""
+    """Change the chat speed settings of one provider. "default" removes a value so the built-in default applies.
+
+    For tools, "default" means the CLI's full tool set and "" means no tools."""
     if model is not None:
         model = model.strip()
         if not re.match(r"^[A-Za-z0-9._:/@-]{1,80}$", model):
@@ -83,6 +92,11 @@ def set_chat_speed(
         _set_value(root, name, "chat_effort", _toml_str(effort))
     if fast_start is not None:
         _set_value(root, name, "chat_fast_start", "true" if fast_start else "false")
+    if tools is not None:
+        tools = tools.replace(" ", "").strip()
+        if tools not in ("", "default") and (len(tools) > 200 or not TOOLS_RE.match(tools)):
+            raise ConsoleError('tools must be "default", "" (none) or a comma list of tool names such as Read,Grep')
+        _set_value(root, name, "chat_tools", _toml_str(tools))
 
 
 # ---------------------------------------------------------------- providers
@@ -241,7 +255,8 @@ def hint(provider: str, error: str | None) -> str | None:
     if re.search(r"unknown option|unexpected argument|unrecognized", error, re.I):
         return (
             f"{error}\nYour {provider} CLI is older than these options. Update it (for Claude: `claude update`), or "
-            f"turn fast start off: `agentforge providers speed {provider} --fast-start off`."
+            f"turn fast start off and use the CLI's default tools: "
+            f"`agentforge providers speed {provider} --fast-start off --tools default`."
         )
     return error
 
@@ -353,6 +368,7 @@ def chat(
         model=speed["model"],
         effort=speed["effort"],
         fast_start=speed["fast_start"],
+        tools=speed["tools"],
         on_event=on_event,
     )
     if on_event is not None:

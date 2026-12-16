@@ -457,8 +457,8 @@ def cmd_providers(args) -> int:
             print(f"updated {args.name}")
             return 0
         if action == "speed":
-            if not (args.model_given or args.turns or args.effort or args.fast_start):
-                sys.exit("error: `providers speed` needs --model, --turns, --effort and/or --fast-start")
+            if not (args.model_given or args.turns or args.effort or args.fast_start or args.tools is not None):
+                sys.exit("error: `providers speed` needs --model, --turns, --effort, --fast-start and/or --tools")
             set_chat_speed(
                 root,
                 args.name,
@@ -466,6 +466,7 @@ def cmd_providers(args) -> int:
                 max_turns=args.turns,
                 effort=args.effort,
                 fast_start=None if args.fast_start is None else args.fast_start == "on",
+                tools=args.tools,
             )
             print(f"updated chat speed for {args.name}")
             return 0
@@ -650,6 +651,11 @@ def main(argv=None) -> int:
     pv.add_argument("--turns", type=int, help="speed: most tool turns per chat answer")
     pv.add_argument("--effort", choices=["low", "medium", "high", "default"], help="speed: reasoning effort in chat")
     pv.add_argument("--fast-start", choices=["on", "off"], help="speed: skip loading MCP servers in chat")
+    pv.add_argument(
+        "--tools",
+        default=None,
+        help='speed: built-in tools chat may use, e.g. Read,Grep,Glob; "default" for the full set, "" for none',
+    )
     pv.add_argument("--json", action="store_true")
     pv.set_defaults(fn=cmd_providers)
     us = sub.add_parser("usage", help="token use per provider")

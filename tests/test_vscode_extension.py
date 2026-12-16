@@ -40,3 +40,10 @@ def test_extension_unit_tests_with_mock_vscode():
     )
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
     assert "# fail 0" in proc.stdout and "# skipped 0" in proc.stdout
+
+
+def test_claude_speed_presets_set_chat_tools():
+    # Fast and Balanced give Claude chat read-only tools; Thorough restores the full default set.
+    src = (EXT / "chatView.js").read_text(encoding="utf-8")
+    assert src.count('"--tools", "Read,Grep,Glob"') == 2
+    assert src.count('"--tools", "default"') == 1

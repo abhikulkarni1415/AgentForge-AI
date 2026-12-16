@@ -191,22 +191,22 @@ class ChatViewProvider {
     const presets = [
       {
         label: "Fast",
-        detail: claude ? "Haiku, 4 turns, no MCP start-up" : codex ? "low effort, 4 turns" : "4 turns",
-        args: ["--turns", "4", ...(claude ? ["--model", "haiku", "--fast-start", "on"] : []), ...(codex ? ["--effort", "low"] : [])],
+        detail: claude ? "Haiku, 4 turns, read-only tools, no MCP start-up" : codex ? "low effort, 4 turns" : "4 turns",
+        args: ["--turns", "4", ...(claude ? ["--model", "haiku", "--fast-start", "on", "--tools", "Read,Grep,Glob"] : []), ...(codex ? ["--effort", "low"] : [])],
       },
       {
         label: "Balanced (default)",
-        detail: claude ? "Sonnet, 8 turns, no MCP start-up" : codex ? "low effort, 8 turns" : "8 turns",
-        args: ["--turns", "8", ...(claude ? ["--model", "sonnet", "--fast-start", "on"] : []), ...(codex ? ["--effort", "low"] : [])],
+        detail: claude ? "Sonnet, 8 turns, read-only tools, no MCP start-up" : codex ? "low effort, 8 turns" : "8 turns",
+        args: ["--turns", "8", ...(claude ? ["--model", "sonnet", "--fast-start", "on", "--tools", "Read,Grep,Glob"] : []), ...(codex ? ["--effort", "low"] : [])],
       },
       {
         label: "Thorough",
-        detail: claude ? "your default model, 20 turns, loads your MCP servers" : codex ? "medium effort, 20 turns" : "20 turns",
-        args: ["--turns", "20", ...(claude ? ["--model", "default", "--fast-start", "off"] : []), ...(codex ? ["--effort", "medium"] : [])],
+        detail: claude ? "your default model, 20 turns, all tools, loads your MCP servers" : codex ? "medium effort, 20 turns" : "20 turns",
+        args: ["--turns", "20", ...(claude ? ["--model", "default", "--fast-start", "off", "--tools", "default"] : []), ...(codex ? ["--effort", "medium"] : [])],
       },
       { label: "Custom…", detail: "choose the model and the turn limit yourself", args: null },
     ];
-    const now = `now: ${chat.model || "CLI default model"}, ${chat.max_turns || "?"} turns${chat.effort ? ", " + chat.effort + " effort" : ""}${chat.fast_start ? ", fast start" : ""}`;
+    const now = `now: ${chat.model || "CLI default model"}, ${chat.max_turns || "?"} turns${chat.effort ? ", " + chat.effort + " effort" : ""}${chat.fast_start ? ", fast start" : ""}${chat.tools != null ? ", tools: " + (chat.tools || "none") : ""}`;
     const pick = await vscode.window.showQuickPick(presets, { title: `Chat speed for ${name}`, placeHolder: now });
     if (!pick) return;
     let args = pick.args;

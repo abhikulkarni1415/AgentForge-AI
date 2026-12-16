@@ -32,6 +32,10 @@ class ClaudeAdapter(Adapter):
             # Load no MCP servers for this run (there is no --mcp-config). Not --bare: bare mode ignores the
             # subscription login and needs an API key.
             cmd.append("--strict-mcp-config")
+        if req.tools is not None:
+            # Documented `--tools`: "" for none, "default" for the default set, or a comma list of tool names.
+            # Fewer tools means fewer tool definitions in every prompt.
+            cmd += ["--tools", req.tools]
         if req.resume_session:
             cmd += ["--resume", req.resume_session]
         return cmd

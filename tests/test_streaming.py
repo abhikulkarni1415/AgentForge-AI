@@ -66,7 +66,7 @@ def test_claude_streams_text_and_tools(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     _stub(monkeypatch, bindir, "claude", CLAUDE_STREAM)
     events = []
-    req = RunRequest("why?", tmp_path, read_only=True, max_turns=8, model="sonnet", fast_start=True)
+    req = RunRequest("why?", tmp_path, read_only=True, max_turns=8, model="sonnet", fast_start=True, tools="Read")
     req.on_event = events.append
     res = ClaudeAdapter().run(req)
     assert res.ok and res.text == "add() subtracts." and res.session_id == "s-1"
@@ -78,6 +78,7 @@ def test_claude_streams_text_and_tools(tmp_path, monkeypatch):
     assert "stream-json" in args and "--verbose" in args and "--include-partial-messages" in args
     assert "--strict-mcp-config" in args and "--bare" not in args  # bare mode would drop the subscription login
     assert args[args.index("--max-turns") + 1] == "8" and args[args.index("--model") + 1] == "sonnet"
+    assert args[args.index("--tools") + 1] == "Read"
 
 
 def test_claude_without_streaming_is_unchanged(tmp_path):
@@ -149,12 +150,13 @@ def test_chat_speed_defaults_and_overrides(repo):
     make_config(repo)
     cfg = Config.load(repo)
     claude = chat_settings("claude", cfg.providers["claude"])
-    assert claude == {"model": "sonnet", "max_turns": 8, "effort": None, "fast_start": True}
+    assert claude == {"model": "sonnet", "max_turns": 8, "effort": None, "fast_start": True, "tools": "Read,Grep,Glob"}
+    assert chat_settings("codex", cfg.providers["codex"])["tools"] is None  # only Claude chat narrows its tools
     assert chat_settings("codex", cfg.providers["codex"])["effort"] == "low"
     assert chat_settings("freellmapi", cfg.providers["freellmapi"])["model"] == "auto"  # its pinned model
-    set_chat_speed(repo, "claude", model="opus", max_turns=15, effort="high", fast_start=False)
+    set_chat_speed(repo, "claude", model="opus", max_turns=15, effort="high", fast_start=False, tools="Read")
     claude = chat_settings("claude", Config.load(repo).providers["claude"])
-    assert claude == {"model": "opus", "max_turns": 15, "effort": "high", "fast_start": False}
+    assert claude == {"model": "opus", "max_turns": 15, "effort": "high", "fast_start": False, "tools": "Read"}
     set_chat_speed(repo, "claude", model="default", effort="default")
     claude = chat_settings("claude", Config.load(repo).providers["claude"])
     assert claude["model"] is None and claude["effort"] is None  # the CLI's own defaults
@@ -171,6 +173,34 @@ def test_chat_speed_defaults_and_overrides(repo):
     assert chat_settings("claude", Config.load(repo).providers["claude"])["fast_start"] is True
 
 
+def test_chat_tools_setting(repo):
+    make_config(repo)
+    get = lambda: chat_settings("claude", Config.load(repo).providers["claude"])["tools"]  # noqa: E731
+    set_chat_speed(repo, "claude", tools="default")
+    assert get() is None  # the flag is left out, so the CLI uses its full default set
+    set_chat_speed(repo, "claude", tools="")
+    assert get() == ""  # no tools at all
+    set_chat_speed(repo, "claude", tools="Read, Grep")
+    assert get() == "Read,Grep"
+    for bad in ("Read;rm", "Read,", "Bash(rm -rf)", "x" * 201):
+        with pytest.raises(ConsoleError):
+            set_chat_speed(repo, "claude", tools=bad)
+    assert get() == "Read,Grep"  # a rejected value changes nothing
+    assert main(["-C", str(repo), "providers", "speed", "claude", "--tools", "Read,Glob"]) == 0
+    assert get() == "Read,Glob"
+    assert main(["-C", str(repo), "providers", "speed", "claude", "--tools", ""]) == 0
+    assert get() == ""
+
+
+def test_claude_tools_flag(tmp_path):
+    build = ClaudeAdapter().build_command
+    assert "--tools" not in build(RunRequest("x", tmp_path))  # tasks, review and planning keep the CLI default
+    cmd = build(RunRequest("x", tmp_path, tools=""))
+    assert cmd[cmd.index("--tools") + 1] == ""
+    cmd = build(RunRequest("x", tmp_path, tools="Read,Grep,Glob"))
+    assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob"
+
+
 def test_cli_chat_stream_protocol(repo, tmp_path, monkeypatch, capsys):
     make_config(repo)
     bindir = tmp_path / "bin"
@@ -185,8 +215,11 @@ def test_cli_chat_stream_protocol(repo, tmp_path, monkeypatch, capsys):
     t = done["timings"]  # one clock: set-up, then the provider's stages, never first token after the end
     assert t["setup"] <= t["connected"] <= t["first_token"] <= t["total"] <= done["elapsed_s"] + 0.1
     assert done["usage"]["input_tokens"] == 30
+    args = (bindir / "claude.args").read_text().split("\n")
+    assert args[args.index("--tools") + 1] == "Read,Grep,Glob"  # chat reads code; it does not edit or run it
 
 
 def test_hints_for_turn_limit_and_old_cli():
     assert "Speed" in hint("claude", "error_max_turns")
     assert "claude update" in hint("claude", "error: unknown option '--include-partial-messages'")
+    assert "--tools default" in hint("claude", "error: unknown option '--tools'")

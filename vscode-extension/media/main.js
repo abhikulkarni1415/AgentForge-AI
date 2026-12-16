@@ -246,7 +246,7 @@
       `<div class="head"><span class="dot ${dot}"></span><span class="name">${esc(p.name)}</span>` +
       `<label class="switch"><input type="checkbox" ${p.enabled ? "checked" : ""}> on</label></div>` +
       `<div class="sub">${sub}</div><div class="sub">role: ${esc(p.role)}${p.paid ? " · paid" : ""}</div>` +
-      (p.chat ? `<div class="sub">chat: ${esc(p.chat.model || "default model")} · ${esc(p.chat.max_turns || "?")} turns${p.chat.effort ? " · " + esc(p.chat.effort) + " effort" : ""}${p.chat.fast_start ? " · fast start" : ""}</div>` : "") +
+      (p.chat ? `<div class="sub">chat: ${esc(p.chat.model || "default model")} · ${esc(p.chat.max_turns || "?")} turns${p.chat.effort ? " · " + esc(p.chat.effort) + " effort" : ""}${p.chat.fast_start ? " · fast start" : ""}${p.chat.tools != null ? " · tools: " + esc(p.chat.tools || "none") : ""}</div>` : "") +
       `<div class="btns"></div>`;
     div.querySelector("input").addEventListener("change", (e) =>
       vscode.postMessage({ type: "toggleProvider", name: p.name, enabled: e.target.checked }),

@@ -54,11 +54,11 @@ icon in the left activity bar → Open AgentForge Chat.
     (FreeLLMAPI shows its dashboard at `/` and serves the API at `/v1`). (Same as `python -m agentforge providers set
     freellmapi --base-url http://192.168.1.50:3001/v1`.)
   - **Speed** sets how chat answers trade speed for depth. Tasks are not affected; they keep the normal settings.
-    - **Fast**: Claude uses Haiku, at most 4 tool turns.
-    - **Balanced** (the default): Claude uses Sonnet, Codex uses low reasoning effort, at most 8 tool turns.
-    - **Thorough**: the CLI's own default model, 20 turns, and Claude loads your MCP servers.
+    - **Fast**: Claude uses Haiku and read-only tools, at most 4 tool turns.
+    - **Balanced** (the default): Claude uses Sonnet and read-only tools (Read, Grep, Glob), Codex uses low reasoning effort, at most 8 tool turns.
+    - **Thorough**: the CLI's own default model, 20 turns, and Claude gets all its tools and loads your MCP servers.
     - **Custom…**: choose the model and the turn limit yourself.
-    The card shows what is in force, for example `chat: sonnet · 8 turns · fast start`. (Same as
+    The card shows what is in force, for example `chat: sonnet · 8 turns · fast start · tools: Read,Grep,Glob`. (Same as
     `python -m agentforge providers speed claude --model haiku --turns 4`.)
   - **Test** sends one tiny message ("Reply with OK") and tells you whether the provider answers. This uses a
     little of that provider's quota.
@@ -72,6 +72,9 @@ Every message starts the provider's CLI fresh, and the CLI may read files before
 - uses a faster model and at most 8 tool turns for chat (**Speed** → Balanced);
 - starts Claude without your MCP servers in chat ("fast start", `--strict-mcp-config`). It does not use Claude's
   `--bare` mode, because bare mode ignores your Claude subscription login and needs an API key;
+- gives Claude only read-only tools in chat (Read, Grep, Glob), so every prompt carries fewer tool definitions.
+  Chat explains code; use a task to change it. (`python -m agentforge providers speed claude --tools default`
+  restores the full set.)
 - continues the same provider conversation, so the provider can reuse what it already read (cache tokens);
 - asks Codex for low reasoning effort in chat.
 
