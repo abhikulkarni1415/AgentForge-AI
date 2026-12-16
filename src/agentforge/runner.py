@@ -158,6 +158,7 @@ class Runner:
             usage_raw=res.usage_raw,
             resumed_session=req.resume_session,
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
+            **self.adapters[provider].accounting(),
         )
         return res, sid
 

@@ -180,7 +180,14 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
     )
     res = adapters[provider].run(req)
     ledger.record_usage(
-        record.id, sid, provider, res.usage, model=res.model, raw=(res.raw or "")[-4000:], usage_raw=res.usage_raw
+        record.id,
+        sid,
+        provider,
+        res.usage,
+        model=res.model,
+        raw=(res.raw or "")[-4000:],
+        usage_raw=res.usage_raw,
+        **adapters[provider].accounting(),
     )
     if not res.ok:
         ledger.finish_step(sid, "failed", detail=res.error)

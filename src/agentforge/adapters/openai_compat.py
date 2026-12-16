@@ -17,6 +17,7 @@ class OpenAICompatAdapter(Adapter):
     binary = None
     can_edit = False
     capabilities = {"edit": False, "resume": False, "usage": True, "cost": False}
+    auth_mode = "api_key"  # it sends the key from the configured environment variable
 
     def _cfg(self, key, default=None):
         extra = getattr(self.config, "extra", {}) if self.config else {}

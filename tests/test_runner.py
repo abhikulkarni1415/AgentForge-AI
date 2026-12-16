@@ -154,3 +154,17 @@ def test_parse_verdict():
     v, issues = parse_verdict('{"verdict": "changes", "issues": ["a", "b"]}')
     assert v == "changes" and "- a" in issues
     assert parse_verdict("no json")[0] == "changes"
+
+
+def test_runner_records_v3_accounting_for_every_step(repo):
+    cfg, led = make_config(
+        repo,
+        '\n[providers.declared]\ntype = "fake"\nenabled = true\nauth_mode = "subscription"\n',
+    )
+    author = FakeAdapter(cfg.providers["declared"], script=[FakeStep(writes=FIX)])
+    runner(cfg, led, author).run(spec())
+    rows = [dict(r) for r in led.db.execute("SELECT * FROM usage ORDER BY id").fetchall()]
+    assert len(rows) == 2 and len({r["attempt_id"] for r in rows}) == 2
+    assert rows[0]["auth_mode"] == "subscription" and rows[0]["billing_mode"] is None
+    assert rows[1]["auth_mode"] is None  # the reviewer declared nothing, so nothing is guessed
+    assert all(r["usage_version"] == 3 and r["completeness"] == "complete" for r in rows)

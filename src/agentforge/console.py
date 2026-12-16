@@ -370,6 +370,7 @@ def chat(
         usage_raw=res.usage_raw,
         resumed_session=resume,
         cumulative_cost=adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
+        **adapters[provider].accounting(),
     )
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     u = res.usage

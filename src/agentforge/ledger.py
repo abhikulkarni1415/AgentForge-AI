@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .usage import USAGE_VERSION, Usage
+from .usage import USAGE_VERSION, Usage, completeness, provenance
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -56,7 +57,17 @@ class Ledger:
     def _migrate(self) -> None:
         """Add columns introduced after a ledger was created. Old rows keep NULL there."""
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(usage)")}
-        for col, kind in (("usage_raw", "TEXT"), ("reported_cost_usd", "REAL"), ("usage_version", "INTEGER")):
+        for col, kind in (
+            ("usage_raw", "TEXT"),
+            ("reported_cost_usd", "REAL"),
+            ("usage_version", "INTEGER"),
+            # USAGE_VERSION 3
+            ("attempt_id", "TEXT"),
+            ("auth_mode", "TEXT"),
+            ("billing_mode", "TEXT"),
+            ("provenance", "TEXT"),
+            ("completeness", "TEXT"),
+        ):
             if col not in have:
                 try:
                     self.db.execute(f"ALTER TABLE usage ADD COLUMN {col} {kind}")
@@ -140,12 +151,18 @@ class Ledger:
         usage_raw: dict | None = None,
         resumed_session: str | None = None,
         cumulative_cost: bool = False,
+        attempt_id: str | None = None,
+        auth_mode: str | None = None,
+        billing_mode: str | None = None,
     ) -> float | None:
         """Record one provider call. Returns the cost stored for this call.
 
         A provider that reports a conversation's running cost on resume (Claude Code) has that figure kept as
         reported_cost_usd; cost_usd is this call's share: the difference to the previous call in the same session.
-        Without that previous figure the share is unknown (None), never the cumulative total."""
+        Without that previous figure the share is unknown (None), never the cumulative total.
+
+        Every row gets an attempt_id (a fresh one unless the caller passes its own). auth_mode and billing_mode
+        are stored as given; None means unknown and stays NULL."""
         reported = usage.cost_usd
         cost = reported
         if cumulative_cost and resumed_session and reported is not None:
@@ -154,8 +171,8 @@ class Ledger:
         self.db.execute(
             "INSERT INTO usage(task_id,step_id,provider,model,input_tokens,output_tokens,"
             "cache_read_tokens,cache_write_tokens,reasoning_tokens,cost_usd,measured,raw,ts,"
-            "usage_raw,reported_cost_usd,usage_version)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "usage_raw,reported_cost_usd,usage_version,attempt_id,auth_mode,billing_mode,provenance,completeness)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 task_id,
                 step_id,
@@ -173,6 +190,11 @@ class Ledger:
                 json.dumps(usage_raw) if usage_raw else None,
                 reported,
                 USAGE_VERSION,
+                attempt_id or uuid.uuid4().hex,
+                auth_mode,
+                billing_mode,
+                provenance(usage),
+                completeness(usage),
             ),
         )
         return cost

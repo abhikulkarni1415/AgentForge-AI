@@ -117,3 +117,89 @@ def test_old_ledgers_are_migrated(tmp_path):
     led = Ledger(db)
     total = usage_summary(led)["total"]
     assert total["legacy_rows"] == 1 and total["input_tokens"] == 300
+
+
+# ---------------------------------------------------------------- P3: ledger v3 metadata
+def _rows(led):
+    return [dict(r) for r in led.db.execute("SELECT * FROM usage ORDER BY id").fetchall()]
+
+
+def test_v3_columns_are_added_to_a_v2_ledger_and_old_rows_stay_null(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "v2.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE usage(id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, step_id INTEGER, provider TEXT, model "
+        "TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, "
+        "reasoning_tokens INTEGER, cost_usd REAL, measured INTEGER, raw TEXT, ts REAL, usage_raw TEXT, "
+        "reported_cost_usd REAL, usage_version INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO usage(task_id, provider, input_tokens, output_tokens, measured, usage_version) "
+        "VALUES('t', 'claude', 10, 2, 1, 2)"
+    )
+    con.commit()
+    con.close()
+    led = Ledger(db)
+    led.record_usage("t", None, "claude", Usage(5, 1))
+    old, new = _rows(led)
+    for col in ("attempt_id", "auth_mode", "billing_mode", "provenance", "completeness"):
+        assert old[col] is None  # never back-filled with a guess
+    assert new["usage_version"] == 3 and new["attempt_id"] and new["completeness"] == "complete"
+    total = usage_summary(led)["total"]
+    assert total["legacy_rows"] == 0 and total["input_tokens"] == 15
+
+
+def test_attempt_id_is_unique_per_call_and_a_given_one_is_kept(tmp_path):
+    led = Ledger(tmp_path / "l.db")
+    led.record_usage("t", None, "p", Usage(1, 1))
+    led.record_usage("t", None, "p", Usage(1, 1))
+    led.record_usage("t", None, "p", Usage(1, 1), attempt_id="mine")
+    ids = [r["attempt_id"] for r in _rows(led)]
+    assert len(set(ids)) == 3 and ids[2] == "mine"
+
+
+def test_provenance_and_completeness(tmp_path):
+    led = Ledger(tmp_path / "l.db")
+    led.record_usage("t", None, "p", Usage(10, 2))
+    led.record_usage("t", None, "p", Usage(cost_usd=0.01))
+    led.record_usage("t", None, "p", Usage())
+    rows = _rows(led)
+    assert [r["completeness"] for r in rows] == ["complete", "partial", "missing"]
+    assert [r["provenance"] for r in rows] == ["provider_reported", "provider_reported", "none"]
+    assert rows[2]["input_tokens"] is None  # unknown usage stays None, never 0
+
+
+def test_unknown_auth_and_billing_stay_null(repo):
+    cfg, led = make_config(repo)
+    chat(cfg, led, {"author": FakeAdapter()}, "hi", provider="author", session="s")
+    (row,) = _rows(led)
+    assert row["auth_mode"] is None and row["billing_mode"] is None
+
+
+def test_cli_adapters_do_not_guess_their_auth_mode():
+    assert ClaudeAdapter().accounting() == {"auth_mode": None, "billing_mode": None}
+
+
+def test_http_adapter_records_api_key_auth_and_paid_config_is_paid_api():
+    from agentforge.config import ProviderConfig
+
+    assert OpenAICompatAdapter().accounting() == {"auth_mode": "api_key", "billing_mode": None}
+    paid = OpenAICompatAdapter(ProviderConfig("freellmapi", paid=True))
+    assert paid.accounting()["billing_mode"] == "paid_api"
+    # a paid provider is recorded as paid even if its config claims otherwise
+    lying = OpenAICompatAdapter(ProviderConfig("x", paid=True, extra={"billing_mode": "free"}))
+    assert lying.accounting()["billing_mode"] == "paid_api"
+
+
+def test_owner_can_declare_auth_and_billing_in_config(repo):
+    cfg, led = make_config(
+        repo,
+        '\n[providers.declared]\ntype = "fake"\nenabled = true\nauth_mode = "subscription"\n'
+        'billing_mode = "subscription"\n',
+    )
+    ad = FakeAdapter(cfg.providers["declared"])
+    chat(cfg, led, {"author": ad}, "hi", provider="author", session="s")
+    (row,) = _rows(led)
+    assert row["auth_mode"] == "subscription" and row["billing_mode"] == "subscription"

@@ -44,7 +44,21 @@ def as_int(value) -> int | None:
 #   output_tokens       all output, reasoning included
 #   reasoning_tokens    the reasoning part of output_tokens ("of which"), never added on top
 # The provider's own numbers are kept verbatim next to them (usage_raw in the ledger).
-USAGE_VERSION = 2
+# Version 3 adds per-row metadata in the ledger: attempt_id (unique per provider call), auth_mode and
+# billing_mode (as the adapter declares them; unknown stays NULL), provenance and completeness (below).
+USAGE_VERSION = 3
+
+
+def provenance(usage: Usage) -> str:
+    """Where the numbers came from. Only providers report usage today; the Kernel never estimates it."""
+    return "provider_reported" if any(getattr(usage, f.name) is not None for f in fields(usage)) else "none"
+
+
+def completeness(usage: Usage) -> str:
+    """complete: input and output known. partial: some figure known. missing: nothing reported."""
+    if usage.measured:
+        return "complete"
+    return "partial" if provenance(usage) != "none" else "missing"
 
 
 def from_openai_style(u: dict) -> Usage:

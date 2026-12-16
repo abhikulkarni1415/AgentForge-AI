@@ -67,9 +67,28 @@ class Adapter:
     paid = False
     can_edit = True
     capabilities: dict = {}
+    # How calls are authenticated, when the adapter itself decides it (an HTTP adapter sending an API key).
+    # A CLI picks its own login, so CLI adapters leave it None: unknown stays unknown.
+    auth_mode: str | None = None
 
     def __init__(self, config=None):
         self.config = config
+
+    def accounting(self) -> dict:
+        """auth_mode and billing_mode for the ledger row of a call.
+
+        The owner may declare either in the provider config (extra.auth_mode, extra.billing_mode). A provider
+        marked paid is always recorded as billing_mode "paid_api". Anything not declared stays None (unknown).
+        """
+        extra = getattr(self.config, "extra", None) or {}
+        auth = extra.get("auth_mode") or self.auth_mode
+        billing = extra.get("billing_mode")
+        if self.paid or getattr(self.config, "paid", False):
+            billing = "paid_api"
+        return {
+            "auth_mode": auth if isinstance(auth, str) else None,
+            "billing_mode": billing if isinstance(billing, str) else None,
+        }
 
     def available(self) -> bool:
         return self.binary is None or shutil.which(self.binary) is not None
