@@ -305,6 +305,54 @@ def cmd_context(args) -> int:
     sys.exit(f"error: unknown action {args.action}")
 
 
+# --- memory and cache (Phases 8 and 9) ---
+
+
+def cmd_memory(args) -> int:
+    from .cache import AnalysisCache
+    from .ledger import Ledger
+    from .memory import Memory, MemoryStoreError, render
+
+    root = _root(args)
+    cfg = Config.load(root)
+    led = Ledger(cfg.db_path)
+    mem = Memory(led, root)
+    try:
+        a = args.action
+        if a == "add":
+            mid = mem.add(
+                " ".join(args.text),
+                args.kind,
+                args.category,
+                args.source,
+                task_id=args.task,
+                watch=args.watch,
+                ttl_days=args.ttl_days,
+            )
+            print(f"memory #{mid} saved as {args.kind}")
+        elif a == "promote":
+            mem.promote(int(args.text[0]), args.source, " ".join(args.text[1:]))
+            print(f"memory #{args.text[0]} is now a verified fact")
+        elif a in ("invalidate", "delete"):
+            mid = int(args.text[0])
+            mem.invalidate(mid, " ".join(args.text[1:]) or "owner") if a == "invalidate" else mem.delete(mid)
+            print(f"memory #{mid} {a}d")
+        elif a == "purge":
+            print(f"{mem.purge(args.older_than_days)} records deleted")
+        elif a == "export":
+            _print_json(mem.export())
+        elif a == "cache-stats":
+            _print_json(AnalysisCache(led, root).stats())
+        elif a == "cache-clear":
+            print(f"{AnalysisCache(led, root).clear()} cache entries removed")
+        else:
+            text = render(mem.recall(" ".join(args.text), data_class=args.data_class, config=cfg))
+            print(text or "no relevant memory")
+    except (MemoryStoreError, ValueError, IndexError) as exc:
+        sys.exit(f"error: {exc}")
+    return 0
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -358,3 +406,18 @@ def register(sub) -> None:
     cx.add_argument("--accept-stale", action="store_true")
     cx.add_argument("--force", action="store_true")
     cx.set_defaults(fn=cmd_context)
+    me = sub.add_parser("memory", help="project memory: add, recall, promote, invalidate, delete, purge, export")
+    me.add_argument(
+        "action",
+        choices=["add", "recall", "promote", "invalidate", "delete", "purge", "export", "cache-stats", "cache-clear"],
+    )
+    me.add_argument("text", nargs="*")
+    me.add_argument("--kind", default="observation", choices=["fact", "observation", "hypothesis", "decision"])
+    me.add_argument("--category", default="project")
+    me.add_argument("--source", default="model", help="test | tool | user | model")
+    me.add_argument("--task")
+    me.add_argument("--watch", action="append", help="file whose change invalidates this record")
+    me.add_argument("--ttl-days", type=float)
+    me.add_argument("--older-than-days", type=float)
+    me.add_argument("--data-class", default="subscription")
+    me.set_defaults(fn=cmd_memory)
