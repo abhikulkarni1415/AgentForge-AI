@@ -82,6 +82,12 @@ agentforge chat "summarize" --max-budget-usd 0.20                        # Claud
 
 VS Code: the **web** checkbox and the image button beside the send button.
 
+`agentforge artifact` also creates XML, SVG, YAML and Mermaid (`.mmd`) files and zips:
+`agentforge artifact zip dist/src.zip src README.md` packs tracked files only, with fixed timestamps.
+XML/SVG refuse DTDs and entity declarations; SVG refuses scripts and event handlers. YAML is fully checked when
+PyYAML is installed, otherwise only basically (`validation: basic`); Mermaid gets a basic check.
+`--replace` makes a new version of an existing tracked file; `agentforge artifact list` shows every version.
+
 ## Quick start
 
 ```bash

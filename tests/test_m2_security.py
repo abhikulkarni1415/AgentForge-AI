@@ -28,9 +28,15 @@ def setup(repo, extra=M2):
     return cfg, led, adapters, Pipeline(cfg, adapters, led, repo)
 
 
+# Optional integrations (M5): only modules in agentforge/extras/ may import these, guarded by ImportError.
+OPTIONAL = {"yaml", "reportlab", "docx", "openpyxl", "pptx"}
+
+
 def test_runtime_stays_standard_library_only():
-    allowed = set(sys.stdlib_module_names) | {"agentforge"}
     for path in SRC.rglob("*.py"):
+        allowed = set(sys.stdlib_module_names) | {"agentforge"}
+        if path.parent.name == "extras":
+            allowed |= OPTIONAL
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]

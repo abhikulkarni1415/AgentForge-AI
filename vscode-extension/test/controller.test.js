@@ -427,3 +427,10 @@ test("images and web search are passed to `chat` as provider features", async ()
   assert.deepStrictEqual(args.slice(args.indexOf("--image"), args.indexOf("--image") + 2), ["--image", "/p/a.png"]);
   assert.ok(args.includes("--search"));
 });
+
+test("the artifact fast path also takes svg, xml, yaml and mermaid files", () => {
+  for (const f of ["logo.svg", "data/feed.xml", "ci/config.yaml", "docs/flow.mmd"]) {
+    assert.strictEqual(lib.artifactRequest(`create ${f} with a simple example`).path, f);
+  }
+  assert.strictEqual(lib.artifactRequest("update ci/config.yaml to add a job"), null);
+});

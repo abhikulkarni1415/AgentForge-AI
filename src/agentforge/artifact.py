@@ -19,8 +19,14 @@ The fast path keeps every safety property that matters for a new file and drops 
 - `write` uses content the user supplied and makes no provider call; `generate` makes exactly one read-only,
   tool-less provider call that sees only the user's instructions (no repository text), then writes locally.
 
-Supported formats: txt, md/markdown, json, csv, html/htm. Binary formats (PDF, DOCX, XLSX, PPTX, ZIP) are not
-supported: the runtime is standard-library only.
+Supported formats: txt, md/markdown, json, csv, html/htm, and (M5 Batch 3) xml, svg, yaml/yml, mermaid (.mmd)
+and zip. XML and SVG refuse DTDs and entity declarations (entity-expansion attacks); SVG also refuses scripts and
+event handlers. YAML is fully parsed with PyYAML's safe loader when PyYAML is installed; otherwise only basic
+structure is checked and the result says `validation: basic`. Mermaid gets a basic check (a known diagram type).
+A zip is built from tracked project files only, with fixed timestamps (same input, same bytes), and is read back.
+
+`--replace` makes a new version of an existing tracked file instead of refusing it; the registry
+(`agentforge artifact list`) keeps every version.
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ import io
 import json
 import re
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -47,8 +55,47 @@ FORMATS = {
     ".csv": "csv",
     ".html": "html",
     ".htm": "html",
+    ".xml": "xml",
+    ".svg": "svg",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".mmd": "mermaid",
+    ".mermaid": "mermaid",
+    ".zip": "zip",
 }
+BINARY = {"zip"}
 MAX_BYTES = 2_000_000
+ZIP_MAX_MEMBERS = 2000
+ZIP_MAX_UNCOMPRESSED = 50_000_000
+MERMAID_TYPES = (
+    "graph",
+    "flowchart",
+    "sequenceDiagram",
+    "classDiagram",
+    "stateDiagram",
+    "stateDiagram-v2",
+    "erDiagram",
+    "journey",
+    "gantt",
+    "pie",
+    "quadrantChart",
+    "requirementDiagram",
+    "gitGraph",
+    "C4Context",
+    "C4Container",
+    "C4Component",
+    "C4Dynamic",
+    "C4Deployment",
+    "mindmap",
+    "timeline",
+    "sankey-beta",
+    "xychart-beta",
+    "block-beta",
+    "packet-beta",
+    "architecture-beta",
+    "kanban",
+    "radar-beta",
+)
 _FENCE = re.compile(r"```[^\n`]*\n(.*?)\n?```", re.S)
 
 
@@ -71,6 +118,8 @@ class ArtifactResult:
     timings: dict = field(default_factory=dict)
     error: str | None = None
     csv_cells_neutralized: int = 0
+    validation: str = "full"  # "basic" when only the structure could be checked (yaml without PyYAML, mermaid)
+    version: int = 1
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -87,7 +136,7 @@ def format_for(rel: str) -> str:
     return fmt
 
 
-def check_path(root: Path, rel: str, state_dir: Path) -> str:
+def check_path(root: Path, rel: str, state_dir: Path, replace: bool = False) -> str:
     """The normalized POSIX relative path, or ArtifactError. No traversal, no absolute paths, no protected folders,
     no symlinked parent, and no existing file (tracked or not)."""
     raw = (rel or "").strip().replace("\\", "/")
@@ -110,8 +159,11 @@ def check_path(root: Path, rel: str, state_dir: Path) -> str:
         raise ArtifactError("the path leaves the project folder") from exc
     if target.is_relative_to(Path(state_dir).resolve()) or parts[0] == ".agentforge":
         raise ArtifactError("the path points into Nexora's state folder")
-    if (root / norm).exists() or (root / norm).is_symlink() or git(root, "ls-files", "--", norm):
-        raise ArtifactError(f"{norm} already exists. Changing an existing file is a Task, not a new artifact.")
+    exists = (root / norm).exists() or (root / norm).is_symlink() or bool(git(root, "ls-files", "--", norm))
+    if exists and not replace:
+        raise ArtifactError(f"{norm} already exists. Use --replace for a new version, or a Task to edit it in place.")
+    if replace and exists and ((root / norm).is_symlink() or not git(root, "ls-files", "--", norm)):
+        raise ArtifactError(f"{norm} can be replaced only when it is a tracked regular file")
     format_for(norm)
     return norm
 
@@ -182,8 +234,105 @@ def html_active_content(content: str) -> list[str]:
     return sorted(set(p.found))
 
 
+_DTD = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.I)
+
+
+def _xml_root(content: str):
+    if _DTD.search(content):
+        return None, "DTDs and entity declarations are not allowed (entity-expansion risk)"
+    try:
+        return ET.fromstring(content), None
+    except ET.ParseError as exc:
+        return None, f"not well-formed XML: {exc}"
+
+
+def svg_active_content(root) -> list[str]:
+    found = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1].lower() if isinstance(el.tag, str) else ""
+        if tag in ("script", "foreignobject", "iframe", "embed", "object"):
+            found.append(f"<{tag}>")
+        for k, v in el.attrib.items():
+            name = k.rsplit("}", 1)[-1].lower()
+            if name.startswith("on"):
+                found.append(f"{name}=")
+            if name == "href" and re.sub(r"\s", "", v).lower().startswith(("javascript:", "data:text/html")):
+                found.append(f"{name}={v[:20]}")
+    return found
+
+
+def _yaml_check(content: str) -> tuple[str | None, str]:
+    """(error, level). PyYAML's safe loader when installed (see extras/yamlcheck.py); else basic structure only."""
+    from .extras.yamlcheck import safe_parse
+
+    available, error = safe_parse(content)
+    if available:
+        return error, "full"
+    for n, line in enumerate(content.splitlines(), 1):
+        indent = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in indent:
+            return f"YAML line {n} is indented with a tab", "basic"
+        if re.search(r"!!python/|!<tag:yaml.org,2002:python", line):
+            return f"YAML line {n} uses a Python object tag", "basic"
+    return None, "basic"
+
+
+def _mermaid_check(content: str) -> str | None:
+    lines = [ln.strip() for ln in content.splitlines()]
+    body = [ln for ln in lines if ln and not ln.startswith("%%")]
+    if body and body[0] == "---":  # front matter
+        try:
+            end = body.index("---", 1)
+        except ValueError:
+            return "Mermaid front matter is not closed with ---"
+        body = body[end + 1 :]
+    if not body:
+        return "Mermaid diagram is empty"
+    first = body[0].split()[0]
+    if first not in MERMAID_TYPES:
+        return f"Mermaid must start with a diagram type ({', '.join(MERMAID_TYPES[:6])}, ...), not {first!r}"
+    return None
+
+
+def validation_level(fmt: str) -> str:
+    if fmt == "mermaid":
+        return "basic"
+    if fmt == "yaml":
+        return _yaml_check("a: 1\n")[1]
+    return "full"
+
+
+def validate_bytes(fmt: str, data: bytes) -> str | None:
+    """None when `data` is a valid binary file of format `fmt`, else the reason."""
+    if len(data) > MAX_BYTES * 10:
+        return f"file is {len(data)} bytes; the limit is {MAX_BYTES * 10}"
+    if fmt == "zip":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                infos = zf.infolist()
+                if not infos:
+                    return "the zip is empty"
+                if len(infos) > ZIP_MAX_MEMBERS:
+                    return f"the zip has {len(infos)} members; the limit is {ZIP_MAX_MEMBERS}"
+                if sum(i.file_size for i in infos) > ZIP_MAX_UNCOMPRESSED:
+                    return "the zip expands to more than 50 MB"
+                for i in infos:
+                    parts = PurePosixPath(i.filename).parts
+                    if i.filename.startswith("/") or ".." in parts or re.match(r"^[A-Za-z]:", i.filename):
+                        return f"unsafe member path {i.filename!r}"
+                bad = zf.testzip()
+                if bad is not None:
+                    return f"corrupt member {bad!r}"
+        except zipfile.BadZipFile as exc:
+            return f"not a valid zip: {exc}"
+        return None
+    return f"{fmt} is not a binary format"
+
+
 def validate(fmt: str, content: str, allow_html_scripts: bool = False) -> str | None:
     """None when `content` is a valid file of format `fmt`, else the reason."""
+    if fmt in BINARY:
+        return f"{fmt} content is binary; build it with its own command"
     if not isinstance(content, str):
         return "content must be text"
     data = content.encode("utf-8", errors="strict")
@@ -209,6 +358,23 @@ def validate(fmt: str, content: str, allow_html_scripts: bool = False) -> str | 
         risky = sum(_risky_cell(c) for r in rows for c in r)
         if risky:
             return f"CSV has {risky} cell(s) a spreadsheet would run as a formula; neutralize them first"
+    elif fmt in ("xml", "svg"):
+        root, why = _xml_root(content)
+        if why:
+            return why
+        if fmt == "svg":
+            if root.tag.rsplit("}", 1)[-1] != "svg":
+                return "an SVG file must have <svg> as its root element"
+            active = [] if allow_html_scripts else svg_active_content(root)
+            if active:
+                return (
+                    "SVG has active content (" + ", ".join(active[:5]) + "); remove it, or set "
+                    "[artifact] allow_html_scripts = true for this project"
+                )
+    elif fmt == "yaml":
+        return _yaml_check(content)[0]
+    elif fmt == "mermaid":
+        return _mermaid_check(content)
     elif fmt == "html":
         if "<" not in content:
             return "HTML content has no tags"
@@ -233,20 +399,51 @@ def _task_id(rel: str) -> str:
     return f"artifact-{slug}-{int(time.time() * 1000) % 10**9:09d}"
 
 
-def write(config, ledger, rel: str, content: str, objective: str = "", source: str = "user") -> ArtifactResult:
-    """Validate and commit one new file on its own task branch. Success only when the committed file reads back
-    byte-identical and valid."""
+def _check(fmt: str, data: bytes, allow_scripts: bool) -> str | None:
+    if fmt in BINARY:
+        return validate_bytes(fmt, data)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "content is not UTF-8 text"
+    return validate(fmt, text, allow_scripts)
+
+
+def write(
+    config,
+    ledger,
+    rel: str,
+    content: str | bytes,
+    objective: str = "",
+    source: str = "user",
+    replace: bool = False,
+) -> ArtifactResult:
+    """Validate and commit one file on its own task branch: a new file, or with `replace` a new version of a tracked
+    one. Success only when the committed file reads back byte-identical and valid."""
     t0 = time.perf_counter()
     root = Path(config.root)
-    norm = check_path(root, rel, config.state_dir)
+    norm = check_path(root, rel, config.state_dir, replace=replace)
     fmt = format_for(norm)
     allow_scripts = bool(config.table("artifact").get("allow_html_scripts", False))
     neutralized = 0
-    if fmt == "csv":
-        content, neutralized = neutralize_csv(content)
-    why = validate(fmt, content, allow_scripts)
+    if fmt in BINARY:
+        if not isinstance(content, bytes):
+            raise ArtifactError(f"{fmt} content must be bytes (build it with its own command)")
+        data = content
+    else:
+        if isinstance(content, bytes):
+            raise ArtifactError("text content must be given as text")
+        if fmt == "csv":
+            content, neutralized = neutralize_csv(content)
+        why = validate(fmt, content, allow_scripts)
+        if why:
+            raise ArtifactError(why)
+        data = content.encode("utf-8")
+    why = _check(fmt, data, allow_scripts)
     if why:
         raise ArtifactError(why)
+    level = validation_level(fmt)
+    version = 1 + len(versions(ledger, norm))
     t_val = time.perf_counter()
     from .spec import TaskSpec
 
@@ -267,16 +464,19 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
         ledger.update_task(tid, branch=ws.branch, worktree=str(ws.path), base_commit=base)
         dest = ws.path / norm
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with open(dest, "x", encoding="utf-8", newline="") as fh:  # "x": never overwrite
-            fh.write(content)
-        commit = ws.checkpoint(f"agentforge {tid}: create {norm}")
+        if dest.is_symlink():
+            raise ArtifactError(f"{norm} is a symbolic link in the task branch")
+        with open(dest, "wb" if replace else "xb") as fh:  # "x": a new file never overwrites
+            fh.write(data)
+        verb = f"version {version} of" if replace else "create"
+        commit = ws.checkpoint(f"agentforge {tid}: {verb} {norm}")
         t_write = time.perf_counter()
         files = ws.changed_files(base)
         step = ledger.start_step(tid, "gates", 1)
-        scan = G.secret_scan(ws.diff(base, max_chars=MAX_BYTES * 2)) if config.secret_scan else None
+        scan = G.secret_scan(_scan_text(ws, base, fmt, data)) if config.secret_scan else None
         scope = G.scope_gate([f for f in files if f != norm])
         back = dest.read_bytes()
-        same = back == content.encode("utf-8") and validate(fmt, back.decode("utf-8"), allow_scripts) is None
+        same = back == data and _check(fmt, back, allow_scripts) is None
         checks = [r for r in (scope, scan) if r is not None]
         for r in checks:
             ledger.record_gate(tid, step, r.name, r.command, r.exit_code, r.output, r.seconds)
@@ -288,10 +488,12 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
             raise ArtifactError("the file did not pass its checks: " + (", ".join(failed) or "nothing was written"))
         digest = hashlib.sha256(back).hexdigest()
         body = (
-            f"# Artifact {norm}\n\nStatus: verified (format {fmt}, {len(back)} bytes, sha256 {digest[:16]}), "
-            f"awaiting the owner's apply.\nSource: {source}. Not reviewed by a second provider: a new {fmt} "
-            "file is checked by format validation and the secret scan.\n"
+            f"# Artifact {norm} (version {version})\n\nStatus: verified (format {fmt}, validation {level}, "
+            f"{len(back)} bytes, sha256 {digest[:16]}), awaiting the owner's apply.\nSource: {source}. Not reviewed "
+            f"by a second provider: a {fmt} file is checked by format validation and the secret scan.\n"
         )
+        if level == "basic":
+            body += f"Validation is basic for {fmt}: only its structure was checked, not every detail.\n"
         if neutralized:
             body += (
                 f"CSV safety: {neutralized} cell(s) that a spreadsheet would run as a formula were prefixed "
@@ -307,6 +509,9 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
             sha256=digest,
             source=source,
             csv_cells_neutralized=neutralized,
+            validation=level,
+            version=version,
+            replaced=replace,
         )
         ledger.update_task(tid, status="awaiting_approval")
     except ArtifactError:
@@ -332,7 +537,87 @@ def write(config, ledger, rel: str, content: str, objective: str = "", source: s
             "total": round(t_end - t0, 4),
         },
         csv_cells_neutralized=neutralized,
+        validation=level,
+        version=version,
     )
+
+
+def _scan_text(ws, base, fmt: str, data: bytes) -> str:
+    """What the secret scan reads: the diff for text, the archive's members for a zip."""
+    if fmt != "zip":
+        return ws.diff(base, max_chars=MAX_BYTES * 2)
+    parts = []
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for info in zf.infolist():
+            parts.append(zf.read(info).decode("utf-8", errors="ignore"))
+    return "\n".join(parts)[: MAX_BYTES * 2]
+
+
+def versions(ledger, path: str) -> list[dict]:
+    """Earlier artifact records for one path, oldest first."""
+    return [r for r in registry(ledger) if r["path"] == path]
+
+
+def registry(ledger) -> list[dict]:
+    """Every artifact this project created: path, format, version, task, status, size, digest, source."""
+    rows = ledger.db.execute(
+        "SELECT e.task_id, e.data, e.ts, t.status FROM events e LEFT JOIN tasks t ON t.id = e.task_id "
+        "WHERE e.type = 'artifact.created' ORDER BY e.id"
+    ).fetchall()
+    out = []
+    for task_id, data, ts, status in rows:
+        d = json.loads(data or "{}")
+        out.append(
+            {
+                "path": d.get("path"),
+                "format": d.get("format"),
+                "version": d.get("version", 1),
+                "task_id": task_id,
+                "status": status,
+                "bytes": d.get("bytes"),
+                "sha256": d.get("sha256"),
+                "validation": d.get("validation", "full"),
+                "source": d.get("source"),
+                "created": ts,
+            }
+        )
+    return out
+
+
+def build_zip(root: Path, paths: list[str]) -> tuple[bytes, list[str]]:
+    """A deterministic zip of tracked project files (a folder means its tracked files). Untracked files are left
+    out on purpose: they may be local secrets or build output."""
+    root = Path(root)
+    if not paths:
+        raise ArtifactError("name the files or folders to put in the zip")
+    clean = []
+    for p in paths:
+        raw = p.replace("\\", "/").strip()
+        if not raw or raw.startswith("/") or ".." in PurePosixPath(raw).parts or re.match(r"^[A-Za-z]:", raw):
+            raise ArtifactError(f"give paths relative to the project folder: {p!r}")
+        clean.append(raw)
+    listed = git(root, "ls-files", "-z", "--", *clean)
+    members = sorted({m for m in listed.split("\0") if m and not m.startswith(".agentforge/")})
+    if not members:
+        raise ArtifactError("none of those paths is a tracked file")
+    buf = io.BytesIO()
+    total = 0
+    kept = []
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for m in members:
+            src = root / m
+            if src.is_symlink() or not src.is_file():
+                continue
+            data = src.read_bytes()
+            total += len(data)
+            if total > ZIP_MAX_UNCOMPRESSED:
+                raise ArtifactError("the files add up to more than 50 MB")
+            info = zipfile.ZipInfo(m, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, data)
+            kept.append(m)
+    return buf.getvalue(), kept
 
 
 def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
@@ -345,12 +630,18 @@ def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
                 "json": "The content must be valid JSON.",
                 "csv": "Use a header row and the same number of columns in every row. No spreadsheet formulas.",
                 "html": "A self-contained static page: no <script>, no event handlers, no iframes.",
+                "xml": "Well-formed XML with one root element. No DOCTYPE and no entity declarations.",
+                "svg": "A standalone SVG with <svg> as the root element. No <script>, no event handlers.",
+                "yaml": "Valid YAML, indented with spaces. No language-specific tags.",
+                "mermaid": "A Mermaid diagram that starts with its diagram type (for example flowchart TD).",
             }.get(fmt, ""),
         ]
     ).strip()
 
 
-def generate(config, ledger, adapters, rel: str, instructions: str, provider: str = "auto") -> ArtifactResult:
+def generate(
+    config, ledger, adapters, rel: str, instructions: str, provider: str = "auto", replace: bool = False
+) -> ArtifactResult:
     """One read-only, tool-less provider call for the content, then `write`. No retries, no review loop."""
     from . import router
     from .adapters import RunRequest
@@ -359,8 +650,10 @@ def generate(config, ledger, adapters, rel: str, instructions: str, provider: st
     from .usage import run_facts
 
     t0 = time.perf_counter()
-    norm = check_path(Path(config.root), rel, config.state_dir)  # fail before spending a call
+    norm = check_path(Path(config.root), rel, config.state_dir, replace=replace)  # fail before spending a call
     fmt = format_for(norm)
+    if fmt in BINARY:
+        raise ArtifactError(f"a {fmt} is built from project files (agentforge artifact zip), not generated")
     if not (instructions or "").strip():
         raise ArtifactError("say what the file should contain")
     record = TaskSpec(id="artifact-generation", objective="Content generation for new files", kind="summaries")
@@ -408,7 +701,9 @@ def generate(config, ledger, adapters, rel: str, instructions: str, provider: st
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     if not res.ok:
         raise ArtifactError(f"{provider} failed: {res.error}")
-    out = write(config, ledger, norm, extract_content(res.text), instructions, source=f"provider:{provider}")
+    out = write(
+        config, ledger, norm, extract_content(res.text), instructions, source=f"provider:{provider}", replace=replace
+    )
     out.provider_calls = 1
     out.timings = {"setup": round(t_call - t0, 4), "provider": round(t_done - t_call, 4), **out.timings}
     out.timings["total"] = round(time.perf_counter() - t0, 4)

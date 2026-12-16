@@ -545,7 +545,21 @@ def cmd_artifact(args) -> int:
     from . import artifact as A
 
     if args.action == "formats":
-        _emit({"formats": A.FORMATS}, args.json, ", ".join(sorted(A.FORMATS)))
+        levels = {ext: A.validation_level(fmt) for ext, fmt in A.FORMATS.items()}
+        _emit(
+            {"formats": A.FORMATS, "validation": levels},
+            args.json,
+            ", ".join(f"{e} ({levels[e]})" if levels[e] != "full" else e for e in sorted(A.FORMATS)),
+        )
+        return 0
+    if args.action == "list":
+        cfg, led = _console_open(args)
+        rows = A.registry(led)
+        lines = [
+            f"  {r['path']:<40} v{r['version']:<3} {r['format']:<8} {r['status'] or '?':<18} {r['task_id']}"
+            for r in rows
+        ]
+        _emit(rows, args.json, "\n".join(lines) or "no artifacts yet")
         return 0
     if not args.path:
         sys.exit("give the new file's path")
@@ -554,17 +568,22 @@ def cmd_artifact(args) -> int:
         if args.action == "write":
             src = args.source
             content = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
-            res = A.write(cfg, led, args.path, content, args.objective or "")
+            res = A.write(cfg, led, args.path, content, args.objective or "", replace=args.replace)
+        elif args.action == "zip":
+            data, members = A.build_zip(Path(cfg.root), args.text)
+            objective = args.objective or f"Zip of {len(members)} file(s): " + ", ".join(members[:10])
+            res = A.write(cfg, led, args.path, data, objective, replace=args.replace)
         else:
             text = " ".join(args.text) if args.text and args.text != ["-"] else sys.stdin.read()
-            res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider)
+            res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider, replace=args.replace)
         out = res.as_dict()
     except (A.ArtifactError, OSError, UnicodeDecodeError) as exc:
         out = {"ok": False, "error": str(exc)}
     if out["ok"]:
+        what = f"version {out['version']} of" if out.get("version", 1) > 1 else "created"
         msg = (
-            f"created {out['path']} ({out['format']}, {out['bytes']} bytes) on branch {out['branch']}; "
-            f"apply it with: agentforge apply {out['task_id']} --yes"
+            f"{what} {out['path']} ({out['format']}, {out['bytes']} bytes, validation {out.get('validation')}) "
+            f"on branch {out['branch']}; apply it with: agentforge apply {out['task_id']} --yes"
         )
         if out.get("csv_cells_neutralized"):
             msg += (
@@ -909,10 +928,13 @@ def main(argv=None) -> int:
     c.add_argument("--json", action="store_true")
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
-    ar = sub.add_parser("artifact", help="create one new txt/md/json/csv/html file fast (own branch, then apply)")
-    ar.add_argument("action", choices=["write", "generate", "formats"])
+    ar = sub.add_parser("artifact", help="create one file fast: text formats, svg, yaml, mermaid, zip (own branch)")
+    ar.add_argument("action", choices=["write", "generate", "zip", "list", "formats"])
     ar.add_argument("path", nargs="?")
-    ar.add_argument("text", nargs="*", help="generate: what the file should contain (- reads stdin)")
+    ar.add_argument(
+        "text", nargs="*", help="generate: what the file should contain (- reads stdin); zip: tracked files/folders"
+    )
+    ar.add_argument("--replace", action="store_true", help="make a new version of an existing tracked file")
     ar.add_argument("--from", dest="source", help="write: read the content from this file (- or omitted: stdin)")
     ar.add_argument("--objective", help="write: the request, kept with the task")
     ar.add_argument("--provider", default="auto")
