@@ -50,6 +50,12 @@ class RunRequest:
     # Project permission rules (permissions.py). Routing only picks adapters whose permission_support covers them.
     deny_web: bool = False
     deny_mcp: bool = False
+    # Provider features (M5 Batch 6). Callers check feature_support first; an adapter never drops one silently.
+    images: tuple = ()  # image file paths attached to the prompt
+    json_schema: str | None = None  # JSON Schema text for a validated final answer
+    fork_session: bool = False  # with resume_session: continue the conversation under a new session id
+    max_budget_usd: float | None = None  # stop the run at this estimated spend
+    web_search: bool = False  # live web search for this run
     # When set, the adapter streams: it calls on_event({"type": "text"|"tool", ...}) while the provider works.
     on_event: Callable[[dict], None] | None = field(default=None, repr=False, compare=False)
 
@@ -133,6 +139,11 @@ class Adapter:
         return []
 
     # --- capability contract (see contract.py) ---
+
+    def feature_support(self) -> dict[str, Capability]:
+        """Optional provider features (capabilities.FEATURE_IDS) this adapter passes to its CLI. Unknown stays
+        unverified."""
+        return {}
 
     def permission_support(self) -> dict[str, Capability]:
         """Which project permission rules this adapter can enforce, by capability ID. Unknown stays unverified."""

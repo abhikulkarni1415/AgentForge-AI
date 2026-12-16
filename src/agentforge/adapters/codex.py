@@ -10,6 +10,18 @@ from .base import Adapter, RunRequest, RunResult
 from .contract import EXPERIMENTAL, SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
+def schema_file(text: str):
+    """The JSON Schema as a file for --output-schema (content-addressed in the temp folder, so reruns reuse it)."""
+    import hashlib
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.gettempdir()) / f"agentforge-schema-{hashlib.sha256(text.encode()).hexdigest()[:16]}.json"
+    if not path.exists():
+        path.write_text(text, encoding="utf-8")
+    return path
+
+
 class CodexAdapter(Adapter):
     enforces_read_only = True
     name = "codex"
@@ -36,6 +48,15 @@ class CodexAdapter(Adapter):
     def discover_models(self) -> list[ModelInfo]:
         return _contract.parse_codex_models(_contract.run_command([self.binary, "debug", "models"]))
 
+    def feature_support(self):
+        return {
+            "input.image": Capability(SUPPORTED, "--image <path>"),
+            "output.json_schema": Capability(SUPPORTED, "--output-schema <file>"),
+            "tools.web_search": Capability(SUPPORTED, '-c web_search="live" (what --search sets; default is cached)'),
+            "session.fork": Capability(UNVERIFIED, "`codex exec fork` exists; its options are not verified here"),
+            "budget.max_usd": Capability(UNSUPPORTED, "no spend cap flag"),
+        }
+
     def permission_support(self):
         return {
             "tools.deny_web": Capability(
@@ -50,7 +71,12 @@ class CodexAdapter(Adapter):
     def build_command(self, req: RunRequest) -> list[str]:
         # `exec` options go before the `resume` subcommand: the Codex CLI rejects `--sandbox` after `resume <id>`
         # ("unexpected argument '--sandbox' found", seen on the owner's machine).
-        cmd = [self.binary, "exec", "--json", "--skip-git-repo-check"]
+        cmd = [self.binary, "exec"]
+        if req.images:
+            # Documented `--image path[,path...]`. It comes first and is followed by a flag, so the option can
+            # never take the prompt as one more image path.
+            cmd += ["--image", ",".join(str(i) for i in req.images)]
+        cmd += ["--json", "--skip-git-repo-check"]
         cmd += ["--sandbox", "read-only" if req.read_only else "workspace-write"]
         if req.model:
             cmd += ["--model", req.model]
@@ -58,6 +84,11 @@ class CodexAdapter(Adapter):
             cmd += ["-c", f"model_reasoning_effort={req.effort}"]
         if req.deny_web:
             cmd += ["-c", 'web_search="disabled"']
+        elif req.web_search:
+            # The config `--search` sets; as a -c override it works for `exec` like the other config values.
+            cmd += ["-c", 'web_search="live"']
+        if req.json_schema:
+            cmd += ["--output-schema", str(schema_file(req.json_schema))]
         if req.resume_session:
             cmd += ["resume", req.resume_session]
         cmd.append(req.prompt)

@@ -576,6 +576,22 @@ def cmd_artifact(args) -> int:
     return 0 if out["ok"] else 2
 
 
+def _chat_features(args) -> dict:
+    schema = None
+    if args.json_schema:
+        path = Path(args.json_schema)
+        if not path.is_absolute() and not path.is_file():
+            path = _root(args) / path
+        schema = path.read_text(encoding="utf-8") if path.is_file() else args.json_schema
+    return {
+        "images": args.image or (),
+        "json_schema": schema,
+        "fork_session": args.fork,
+        "max_budget_usd": args.max_budget_usd,
+        "web_search": args.search,
+    }
+
+
 def cmd_chat(args) -> int:
     from .console import ConsoleError, chat
 
@@ -602,6 +618,7 @@ def cmd_chat(args) -> int:
             on_event=emit if args.stream else None,
             model=args.model,
             effort=args.effort,
+            features=_chat_features(args),
         )
     except ConsoleError as exc:
         res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
@@ -884,6 +901,11 @@ def main(argv=None) -> int:
     c.add_argument("--resume", help="provider session id to continue")
     c.add_argument("--model", help="model id for this message (default: the provider's chat setting)")
     c.add_argument("--effort", help="reasoning effort for this message, one of the provider's declared levels")
+    c.add_argument("--image", action="append", help="attach an image file (providers with input.image)")
+    c.add_argument("--json-schema", help="JSON Schema (file or inline JSON) for a validated final answer")
+    c.add_argument("--fork", action="store_true", help="with --resume: continue as a new session (session.fork)")
+    c.add_argument("--max-budget-usd", type=float, help="stop the run at this estimated spend (budget.max_usd)")
+    c.add_argument("--search", action="store_true", help="allow live web search for this message")
     c.add_argument("--json", action="store_true")
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)

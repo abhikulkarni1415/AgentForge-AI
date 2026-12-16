@@ -166,6 +166,24 @@
     renderModelPickers();
   }
 
+  // Images attached to the next Ask message (paths on this machine; the provider CLI reads them).
+  let attachedImages = [];
+  function renderImages() {
+    const box = $("#images");
+    box.innerHTML = "";
+    attachedImages.forEach((p, i) => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.title = p;
+      chip.textContent = p.split(/[\\/]/).pop() + " ×";
+      chip.onclick = () => {
+        attachedImages.splice(i, 1);
+        renderImages();
+      };
+      box.appendChild(chip);
+    });
+  }
+
   // Model and effort apply to Ask messages sent to one named provider. Auto leaves the choice to the router.
   function renderModelPickers() {
     const name = $("#provider").value;
@@ -244,9 +262,13 @@
       provider: $("#provider").value,
       model: $("#model").disabled ? "" : $("#model").value.trim(),
       effort: $("#effort").disabled ? "" : $("#effort").value,
+      images: attachedImages.slice(),
+      web: $("#web").checked,
       mode: $("#mode").value,
       test: "",
     });
+    attachedImages = [];
+    renderImages();
     $("#prompt").value = "";
     autosize();
   }
@@ -277,6 +299,7 @@
   });
   $("#model").addEventListener("change", savePicks);
   $("#effort").addEventListener("change", savePicks);
+  $("#image").addEventListener("click", () => vscode.postMessage({ type: "pickImage" }));
   $("#session").addEventListener("change", () => vscode.postMessage({ type: "switchSession", id: $("#session").value }));
   $("#new").addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
   $("#delete").addEventListener("click", () => vscode.postMessage({ type: "deleteSession", id: state.current }));
@@ -426,6 +449,9 @@
       showTab(m.tab);
     } else if (m.type === "context") {
       renderContext(m.data);
+    } else if (m.type === "images") {
+      attachedImages = [...new Set([...attachedImages, ...(m.paths || [])])].slice(0, 8);
+      renderImages();
     }
   });
 

@@ -78,6 +78,8 @@ class ChatController {
         return this.send(msg.text, msg.provider || "auto", msg.mode || "ask", msg.test || "", {
           model: msg.model || "",
           effort: msg.effort || "",
+          images: Array.isArray(msg.images) ? msg.images.map(String) : [],
+          web: msg.web === true,
         });
       case "stop":
         return this.stop();
@@ -232,6 +234,9 @@ class ChatController {
     // The model and effort pickers only apply to a provider the user named (Auto lets the router choose).
     if (provider !== "auto" && picks.model) args.push("--model", picks.model);
     if (provider !== "auto" && picks.effort) args.push("--effort", picks.effort);
+    // Provider features: with Auto the router only picks a provider that supports them.
+    for (const img of picks.images || []) args.push("--image", img);
+    if (picks.web) args.push("--search");
     this._begin(chosen === "auto" ? "AgentForge" : chosen);
     const started = this.host.now();
     const live = this._add({ role: "assistant", text: "", provider: chosen === "auto" ? "" : chosen, live: true, activity: [] });

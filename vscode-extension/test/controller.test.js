@@ -418,3 +418,12 @@ test("an auto-applied task offers Undo apply", async () => {
   const auto = c.session().messages.find((m) => /Auto: applying/.test(m.text || ""));
   assert.deepStrictEqual(auto.actions, [{ label: "Undo apply", message: { type: "unapplyTask", id: "t2" } }]);
 });
+
+test("images and web search are passed to `chat` as provider features", async () => {
+  const host = fakeHost({ replies: [CHAT_OK("codex", "s9")] });
+  const c = new ChatController(host);
+  await c.handle({ type: "send", text: "what is in this picture?", provider: "auto", mode: "ask", images: ["/p/a.png"], web: true });
+  const args = host.calls.find((x) => x.args[0] === "chat").args;
+  assert.deepStrictEqual(args.slice(args.indexOf("--image"), args.indexOf("--image") + 2), ["--image", "/p/a.png"]);
+  assert.ok(args.includes("--search"));
+});

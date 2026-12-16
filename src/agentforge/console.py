@@ -6,6 +6,7 @@ and an independent review, so a chat message can never edit the developer's chec
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -13,8 +14,9 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import permissions, router
+from . import capabilities, permissions, router
 from .adapters import BUILTIN, RunRequest
 from .adapters.contract import note_substitution
 from .chat_guard import ChatGuard, ChatGuardStop
@@ -374,6 +376,49 @@ def _text_provider(record, adapters, config) -> str | None:
     return None
 
 
+IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+
+def _features(config, f: dict, resume) -> dict:
+    """Validated provider features for one chat turn (M5 Batch 6). Unknown keys are an error."""
+    known = {"images", "json_schema", "fork_session", "max_budget_usd", "web_search"}
+    extra = set(f) - known
+    if extra:
+        raise ConsoleError(f"unknown chat feature(s): {', '.join(sorted(extra))}")
+    out = {"images": (), "json_schema": None, "fork_session": False, "max_budget_usd": None, "web_search": False}
+    images = []
+    for p in f.get("images") or ():
+        path = Path(p)
+        path = path if path.is_absolute() else Path(config.root) / path
+        if not path.is_file() or path.suffix.lower() not in IMAGE_TYPES:
+            raise ConsoleError(f"not an image file: {p} (use {', '.join(IMAGE_TYPES)})")
+        images.append(str(path.resolve()))
+    out["images"] = tuple(images)
+    schema = f.get("json_schema")
+    if schema:
+        try:
+            parsed = json.loads(schema)
+        except ValueError as exc:
+            raise ConsoleError(f"the JSON schema is not valid JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ConsoleError("the JSON schema must be a JSON object")
+        out["json_schema"] = json.dumps(parsed, separators=(",", ":"))
+    if f.get("fork_session"):
+        if not resume:
+            raise ConsoleError("fork needs a conversation to continue (--resume)")
+        out["fork_session"] = True
+    if f.get("max_budget_usd") is not None:
+        value = float(f["max_budget_usd"])
+        if not 0 < value <= 1000:
+            raise ConsoleError("the budget cap must be between 0 and 1000 USD")
+        out["max_budget_usd"] = value
+    if f.get("web_search"):
+        if permissions.policy(config).get("web") == "deny":
+            raise ConsoleError("web search is denied by the project's [permissions] web rule")
+        out["web_search"] = True
+    return out
+
+
 def chat(
     config,
     ledger,
@@ -385,6 +430,7 @@ def chat(
     on_event: Callable[[dict], None] | None = None,
     model: str | None = None,
     effort: str | None = None,
+    features: dict | None = None,
 ) -> dict:
     """One read-only turn with a provider, in the project folder. Usage is recorded under task chat-<session>.
 
@@ -396,15 +442,18 @@ def chat(
     record = TaskSpec(id=f"chat-{sid}", objective="Chat session from the VS Code panel", kind="research", tags=["chat"])
     if ledger.task(record.id) is None:
         ledger.create_task(record, status="completed")
+    feats = _features(config, features or {}, resume)
+    needs = capabilities.feature_requires(SimpleNamespace(**feats))
     route = None
     if provider in ("", "auto"):
         route = classify_chat(prompt)
         # A resume id belongs to one provider, so a continued conversation never changes provider here.
-        picked = _text_provider(record, adapters, config) if route == "text" and resume is None else None
+        shortcut = route == "text" and resume is None and not needs
+        picked = _text_provider(record, adapters, config) if shortcut else None
         if picked is None:
             role = "plan" if config.routing.get("plan") else "coding"
             try:
-                picked = router.pick(role, record, adapters, config)
+                picked = router.pick(role, record, adapters, config, requires=needs)
             except router.NoProvider as exc:
                 raise ConsoleError(str(exc)) from exc
         provider = picked
@@ -414,6 +463,9 @@ def chat(
         pc = config.providers.get(provider)
         why = "switched off" if pc and not pc.enabled else "paid" if pc and pc.paid else "not installed or no key"
         raise ConsoleError(f"provider '{provider}' cannot be used: {why}")
+    lacking = capabilities.missing(adapters[provider], needs, config)
+    if lacking:
+        raise ConsoleError(f"{provider} does not support {', '.join(lacking)} (see `agentforge providers registry`)")
     pc = config.providers[provider]
     speed = chat_settings(provider, pc)
     # Per-message choices from the panel's model and effort pickers win over the provider's chat settings.
@@ -450,7 +502,10 @@ def chat(
         fast_start=speed["fast_start"],
         tools=speed["tools"],
         on_event=on_event,
+        **feats,
     )
+    if req.fork_session and not req.resume_session:
+        req.fork_session = False  # the guard started a fresh session: there is nothing to fork
     try:
         permissions.enforce(provider, adapters[provider], config, req)
     except permissions.PermissionError_ as exc:

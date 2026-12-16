@@ -35,6 +35,15 @@ class ClaudeAdapter(Adapter):
         )
         return caps
 
+    def feature_support(self):
+        return {
+            "output.json_schema": Capability(SUPPORTED, "--json-schema (print mode)"),
+            "session.fork": Capability(SUPPORTED, "--fork-session with --resume"),
+            "budget.max_usd": Capability(SUPPORTED, "--max-budget-usd (client-side estimate, print mode)"),
+            "tools.web_search": Capability(SUPPORTED, "WebSearch/WebFetch tools in the default tool set"),
+            "input.image": Capability(UNSUPPORTED, "no image flag in print mode"),
+        }
+
     def permission_support(self):
         return {
             "tools.deny_web": Capability(SUPPORTED, "--disallowedTools WebFetch WebSearch"),
@@ -64,12 +73,22 @@ class ClaudeAdapter(Adapter):
             # Load no MCP servers for this run (there is no --mcp-config). Not --bare: bare mode ignores the
             # subscription login and needs an API key.
             cmd.append("--strict-mcp-config")
-        if req.tools is not None:
+        tools = req.tools
+        if req.web_search and tools not in (None, "default"):
+            # A trimmed tool list must still carry the web tools the caller asked for.
+            tools = ",".join(t for t in [*tools.split(","), "WebSearch", "WebFetch"] if t)
+        if tools is not None:
             # Documented `--tools`: "" for none, "default" for the default set, or a comma list of tool names.
             # Fewer tools means fewer tool definitions in every prompt.
-            cmd += ["--tools", req.tools]
+            cmd += ["--tools", tools]
+        if req.json_schema:
+            cmd += ["--json-schema", req.json_schema]
+        if req.max_budget_usd is not None:
+            cmd += ["--max-budget-usd", f"{float(req.max_budget_usd):g}"]
         if req.resume_session:
             cmd += ["--resume", req.resume_session]
+            if req.fork_session:
+                cmd.append("--fork-session")
         return cmd
 
     def stream_events(self, line: str) -> list[dict]:
@@ -120,7 +139,12 @@ class ClaudeAdapter(Adapter):
         context_tokens = _last_context(stdout)
         return RunResult(
             ok=ok,
-            text=str(data.get("result") or ""),
+            # With --json-schema the validated answer is in `structured_output` (documented headless output).
+            text=(
+                json.dumps(data["structured_output"], ensure_ascii=False)
+                if data.get("structured_output") is not None
+                else str(data.get("result") or "")
+            ),
             usage=usage,
             session_id=data.get("session_id"),
             model=main,

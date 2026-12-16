@@ -67,6 +67,21 @@ A provider that cannot enforce a rule is never chosen, and naming it explicitly 
 `agentforge permissions` shows the rules and which providers can honour them. Defaults (`allow`, `allow`,
 `provider`) keep the previous behaviour.
 
+Provider features for one chat message, each passed through a documented CLI option and only to a provider that
+declares it (`agentforge providers registry` shows `input.image`, `output.json_schema`, `session.fork`,
+`budget.max_usd`, `tools.web_search`). With Auto, routing picks a provider that has the feature; a named provider
+without it is refused.
+
+```bash
+agentforge chat "what is wrong in this screenshot?" --image shot.png      # Codex --image
+agentforge chat "list the endpoints" --json-schema schema.json           # Claude --json-schema, Codex --output-schema
+agentforge chat "latest release notes of X?" --search                    # Codex web_search="live"; Claude WebSearch
+agentforge chat "try another approach" --resume <id> --fork              # Claude --fork-session
+agentforge chat "summarize" --max-budget-usd 0.20                        # Claude --max-budget-usd
+```
+
+VS Code: the **web** checkbox and the image button beside the send button.
+
 ## Quick start
 
 ```bash

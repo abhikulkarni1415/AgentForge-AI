@@ -31,7 +31,24 @@ FIELD_IDS = {
 }
 EDIT = "edit.workspace"
 PERMISSION_IDS = ("tools.deny_web", "tools.deny_mcp", "exec.command.sandboxed")
-KNOWN = tuple(sorted({*FIELD_IDS.values(), EDIT, *PERMISSION_IDS}))
+FEATURE_IDS = ("input.image", "output.json_schema", "session.fork", "budget.max_usd", "tools.web_search")
+KNOWN = tuple(sorted({*FIELD_IDS.values(), EDIT, *PERMISSION_IDS, *FEATURE_IDS}))
+
+
+def feature_requires(req) -> tuple:
+    """Capability IDs a run request needs for the features it asks for."""
+    out = []
+    if req.images:
+        out.append("input.image")
+    if req.json_schema:
+        out.append("output.json_schema")
+    if req.fork_session:
+        out.append("session.fork")
+    if req.max_budget_usd is not None:
+        out.append("budget.max_usd")
+    if req.web_search:
+        out.append("tools.web_search")
+    return tuple(out)
 
 
 def provider_capabilities(adapter) -> dict[str, dict]:
@@ -44,6 +61,10 @@ def provider_capabilities(adapter) -> dict[str, dict]:
     perms = adapter.permission_support() if hasattr(adapter, "permission_support") else {}
     for cap_id in PERMISSION_IDS:
         cap = perms.get(cap_id)
+        out[cap_id] = cap.to_dict() if cap is not None else {"status": UNVERIFIED}
+    feats = adapter.feature_support() if hasattr(adapter, "feature_support") else {}
+    for cap_id in FEATURE_IDS:
+        cap = feats.get(cap_id)
         out[cap_id] = cap.to_dict() if cap is not None else {"status": UNVERIFIED}
     can_edit = bool(getattr(adapter, "can_edit", False))
     out[EDIT] = {"status": SUPPORTED if can_edit else UNSUPPORTED, "note": "edits files in the task worktree"}

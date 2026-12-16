@@ -32,6 +32,13 @@ class FakeAdapter(Adapter):
         if name:
             self.name = name
 
+    def feature_support(self):
+        note = "local test double; makes no external call"
+        return {
+            k: Capability(SUPPORTED, note)
+            for k in ("input.image", "output.json_schema", "session.fork", "budget.max_usd", "tools.web_search")
+        }
+
     def permission_support(self):
         note = "local test double; makes no external call"
         return {k: Capability(SUPPORTED, note) for k in ("tools.deny_web", "tools.deny_mcp", "exec.command.sandboxed")}

@@ -115,6 +115,15 @@ class ChatViewProvider {
           return vscode.commands.executeCommand("agentforge.applyFiles", msg.id);
         case "unapplyTask":
           return vscode.commands.executeCommand("agentforge.unapplyTask", msg.id);
+        case "pickImage": {
+          const picked = await vscode.window.showOpenDialog({
+            canSelectMany: true,
+            filters: { Images: ["png", "jpg", "jpeg", "gif", "webp"] },
+            openLabel: "Attach",
+          });
+          if (picked && this.view) this.view.webview.postMessage({ type: "images", paths: picked.map((u) => u.fsPath) });
+          return;
+        }
         case "openFile":
           return vscode.window.showTextDocument(vscode.Uri.file(msg.path));
         default:
@@ -334,6 +343,9 @@ class ChatViewProvider {
         <input id="model" list="model-list" placeholder="model" title="Model for Ask (pick a provider first; empty = its default)" disabled>
         <datalist id="model-list"></datalist>
         <select id="effort" title="Reasoning effort for Ask (pick a provider first)" disabled><option value="">effort</option></select>
+        <label id="web-label" title="Allow live web search for this Ask message (refused if the project denies web)"><input type="checkbox" id="web"> web</label>
+        <button id="image" title="Attach an image to the next Ask message (providers that accept images)">🖼</button>
+        <span id="images" class="images"></span>
         <span class="spacer"></span>
         <button class="primary" id="send" title="Send (Enter)">↑</button>
       </div>
