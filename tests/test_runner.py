@@ -206,3 +206,20 @@ def test_missing_tool_detection():
     assert missing_tool(r(1, "FAILED tests/test_a.py::test_x - AssertionError")) is None
     assert missing_tool(r(0, "No module named x")) is None
     assert missing_tool(r(1, "No module named x", cmd="builtin:scope")) is None
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_third_party_reviewer_sees_code_only_with_project_opt_in(repo, opt_in):
+    """A FreeLLMAPI-style reviewer (third_party) reviews a diff only when [data_sharing] allows code there."""
+    extra = '\n[providers.free]\ntype = "fake"\nenabled = true\nrole = "review"\ndata_class = "third_party"\n'
+    if opt_in:
+        extra += "\n[data_sharing]\nallow_third_party_code = true\n"
+    cfg, led = make_config(repo, extra)
+    cfg.routing["review"] = ["free", "reviewer"]
+    free = FakeAdapter(script=[APPROVE])
+    other = FakeAdapter(script=[APPROVE])
+    out = Runner(cfg, led, {"author": FakeAdapter(script=[FakeStep(writes=FIX)]), "free": free, "reviewer": other}).run(
+        spec()
+    )
+    assert out.status == "awaiting_approval"
+    assert (len(free.calls), len(other.calls)) == ((1, 0) if opt_in else (0, 1))

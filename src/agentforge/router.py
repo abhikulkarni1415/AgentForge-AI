@@ -32,9 +32,10 @@ def pick(role: str, spec, adapters, config, exclude=(), need_edit: bool = False)
     raise NoProvider(f"no eligible provider for role '{role}' (tried {list(dict.fromkeys(candidates))})")
 
 
-def pick_reviewer(spec, adapters, config, author: str) -> tuple[str, bool]:
-    """Prefer a different provider; fall back to the author's provider in a fresh read-only session."""
+def pick_reviewer(spec, adapters, config, author: str, exclude=()) -> tuple[str, bool]:
+    """Prefer a different provider; fall back to the author's provider in a fresh read-only session.
+    `exclude` removes providers that may not see this change (the data-sharing rule)."""
     try:
-        return pick("review", spec, adapters, config, exclude=(author,)), True
+        return pick("review", spec, adapters, config, exclude=(author, *exclude)), True
     except NoProvider:
-        return pick("review", spec, adapters, config), False
+        return pick("review", spec, adapters, config, exclude=tuple(exclude)), False

@@ -218,12 +218,33 @@ class Runner:
         self.ledger.finish_step(sid, "failed" if failed else "done", detail=report[:8000] or None)
         return not failed, report, results
 
+    def _not_allowed_to_see(self, diff: str) -> tuple:
+        """Providers the data-sharing rule keeps away from this diff: a third-party (for example FreeLLMAPI) or
+        paid reviewer sees repository code only when the project opted in under [data_sharing]."""
+        from .registry import RegistryError, data_class_for
+        from .sensitivity import allowed, classify, project_policy
+
+        level = classify(diff, from_repository=True).level
+        policy = project_policy(self.config)
+        blocked = []
+        for name, pc in self.config.providers.items():
+            try:
+                dclass = data_class_for(name, pc, self.adapters.get(name))
+            except RegistryError:
+                dclass = "unknown"
+            if not allowed(level, dclass, policy)[0]:
+                blocked.append(name)
+        return tuple(blocked)
+
     def _review(self, spec, ws, base, author, attempt):
+        diff = ws.review_diff(base)
         try:
-            reviewer, independent = router.pick_reviewer(spec, self.adapters, self.config, author)
+            reviewer, independent = router.pick_reviewer(
+                spec, self.adapters, self.config, author, exclude=self._not_allowed_to_see(diff)
+            )
         except router.NoProvider as exc:
             return "unavailable", f"no reviewer available ({exc}); a human must review branch {ws.branch}"
-        prompt = self._review_prompt(spec, ws.review_diff(base))
+        prompt = self._review_prompt(spec, diff)
         res, sid = self._call(spec, "review", attempt, reviewer, prompt, ws.path, read_only=True)
         if not res.ok:
             self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")

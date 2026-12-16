@@ -112,6 +112,11 @@ or paid provider is never picked this way, and a message that continues a sessio
 The `start` and `done` events and the result carry `route`: `text`, `code`, or `null` for a provider named
 explicitly. The VS Code panel stays on the last provider only while that provider has a session to continue.
 
+A text-only provider such as FreeLLMAPI can also be the task reviewer: put it first in `[routing] review`. The
+reviewer gets the diff in its prompt, so the data-sharing rule applies: a `third_party` reviewer is skipped (the
+next reviewer in the list is used) unless the project sets `[data_sharing] allow_third_party_code = true`.
+Secrets never go to it. It cannot be a task author, because it cannot edit files.
+
 ## Multi-repo workspace
 
 Use this when one change spans several repositories (for example an API, a web client and a shared library).
