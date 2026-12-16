@@ -18,8 +18,12 @@ python -m agentforge providers capabilities --json       # machine-readable outp
 python -m agentforge providers capabilities --discover   # also list the provider's models
 ```
 
-From a source checkout without an installed package, set `PYTHONPATH=src` first (PowerShell:
-`$env:PYTHONPATH = "src"`).
+From a source checkout without an installed package, set `PYTHONPATH=src` first. In PowerShell:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m agentforge providers capabilities codex
+```
 
 Without `--discover` the command runs only `<cli> --version`. With `--discover` it runs the provider's model-list
 command (`codex debug models`, `agy models`) or calls `GET {base_url}/models` for FreeLLMAPI. None of these start a

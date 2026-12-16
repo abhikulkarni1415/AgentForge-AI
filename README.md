@@ -55,6 +55,18 @@ agentforge disable          # tracked files return to their exact state before e
 On Windows, if `agentforge` is "not recognized", the Python Scripts folder is not on PATH: use
 `python -m agentforge <command>` instead (for example `python -m agentforge enable`).
 
+The same steps in Windows PowerShell (5.1 or 7). Quote paths that contain spaces:
+
+```powershell
+pip install -e .
+Set-Location "D:\My Projects\my app"      # any git repository; quotes keep the spaces
+python -m agentforge enable
+python -m agentforge doctor
+python -m agentforge run task.toml --tag arm:kernel
+python -m agentforge status <task-id>
+python -m agentforge disable
+```
+
 Set `AGENTFORGE_DISABLED=1` to switch the Kernel off for one shell session without touching the project.
 `agentforge enable --instructions` also adds a clearly marked block to AGENTS.md, CLAUDE.md and GEMINI.md;
 `disable` removes it byte-for-byte.
@@ -106,6 +118,14 @@ python -m agentforge workspace list
 python -m agentforge workspace run change.toml
 python -m agentforge workspace status api-v2
 python -m agentforge workspace resume api-v2                 # after a quota or sign-in pause
+```
+
+In Windows PowerShell 5.1, `&&` is not available; run the first line as two commands:
+
+```powershell
+New-Item -ItemType Directory -Force my-workspace | Out-Null; Set-Location my-workspace
+python -m agentforge workspace init ..\api ..\web ..\shared
+python -m agentforge workspace run change.toml
 ```
 
 The workspace folder does not need to be a git repository. `init` writes `.agentforge/config.toml` in it with a
@@ -192,6 +212,13 @@ compatibility rules and the rollback guide are in [docs/REBRANDING.md](docs/REBR
 ```bash
 pip install -e '.[dev]' ruff
 pytest -q && ruff check src tests && ruff format --check src tests
+```
+
+In Windows PowerShell 5.1 (no `&&`):
+
+```powershell
+pip install -e ".[dev]" ruff
+pytest -q; if ($?) { ruff check src tests }; if ($?) { ruff format --check src tests }
 ```
 
 Architecture and decisions: see the AgentForge bootstrap-first Core Engine architecture proposal.

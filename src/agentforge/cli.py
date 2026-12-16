@@ -217,8 +217,12 @@ def cmd_doctor(args) -> int:
         pc = cfg.providers[name]
         state = "available" if ad.available() else "missing"
         if name == "agy" and ad.available():
-            rc = subprocess.run(["agy", "login", "--status"], capture_output=True).returncode
-            state += ", signed in" if rc == 0 else ", NOT signed in (run `agy login`)"
+            try:
+                agy = shutil.which("agy") or "agy"
+                rc = subprocess.run([agy, "login", "--status"], capture_output=True, timeout=20).returncode
+                state += ", signed in" if rc == 0 else ", NOT signed in (run `agy login`)"
+            except (OSError, subprocess.TimeoutExpired):
+                state += ", sign-in status unknown"
         print(f"  {name:<11} {'on ' if pc.enabled else 'off'} role={pc.role:<9} {state}")
         if args.live and pc.enabled and ad.available():
             with tempfile.TemporaryDirectory() as tmp:

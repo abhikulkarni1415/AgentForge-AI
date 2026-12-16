@@ -13,13 +13,28 @@ from agentforge.ledger import Ledger  # noqa: E402
 
 
 def sh(cwd, *cmd):
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+    # Bounded so a stuck git call fails the test instead of hanging the whole run.
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    ).stdout
 
 
 @pytest.fixture
 def repo(tmp_path):
-    root = tmp_path / "proj"
-    root.mkdir()
+    return make_repo(tmp_path / "proj")
+
+
+def make_repo(root):
+    """A small git repo with a failing add(); `root` may contain spaces or non-ASCII characters."""
+    root.mkdir(parents=True)
     sh(root, "git", "init", "-q", "-b", "main")
     sh(root, "git", "config", "user.email", "t@example.com")
     sh(root, "git", "config", "user.name", "t")

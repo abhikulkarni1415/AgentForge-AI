@@ -13,8 +13,24 @@ class GitError(RuntimeError):
     pass
 
 
-def git(cwd: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+# A git call that waits on a lock, a hook or a prompt must not hang a task forever.
+GIT_TIMEOUT_S = 120
+
+
+def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_TIMEOUT_S) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args)}: timed out after {timeout}s") from exc
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {proc.stderr.strip() or proc.stdout.strip()}")
     return proc.stdout.strip()
@@ -64,11 +80,12 @@ class Workspace:
         git(self.path, "clean", "-qfd")
 
     def changed_files(self, base_commit: str) -> list[str]:
-        out = git(self.path, "diff", "--name-only", base_commit, "HEAD")
-        return [line for line in out.splitlines() if line]
+        # -z: names come NUL-separated and unquoted, so spaces and non-ASCII names survive as-is.
+        out = git(self.path, "diff", "--name-only", "-z", base_commit, "HEAD")
+        return [name for name in out.split("\0") if name]
 
     def diff(self, base_commit: str, max_chars: int = 60000) -> str:
-        return git(self.path, "diff", base_commit, "HEAD")[:max_chars]
+        return git(self.path, "-c", "core.quotepath=false", "diff", base_commit, "HEAD")[:max_chars]
 
     def review_diff(self, base_commit: str, budget: int = REVIEW_BUDGET, small: int = SMALL_DIFF) -> str:
         """The diff as the reviewer sees it: whole when small, otherwise budgeted (see ``reviewdiff``)."""
