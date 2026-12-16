@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -63,6 +63,12 @@
         "command": "agentforge.resume",
         "title": "Resume Task",
         "category": "AgentForge"
+      },
+      {
+        "command": "agentforge.cancelTask",
+        "title": "Cancel Task (stop, keep the branch)",
+        "category": "AgentForge",
+        "icon": "$(debug-stop)"
       },
       {
         "command": "agentforge.refresh",
@@ -166,6 +172,10 @@
       "view/item/context": [
         {
           "command": "agentforge.resume",
+          "when": "view == agentforgeTasks && viewItem == resumable"
+        },
+        {
+          "command": "agentforge.cancelTask",
           "when": "view == agentforgeTasks && viewItem == resumable"
         },
         {

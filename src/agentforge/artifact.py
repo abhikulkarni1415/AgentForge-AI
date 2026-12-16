@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from . import gates as G
+from . import permissions
 from .workspace import Workspace, git
 
 FORMATS = {
@@ -385,6 +386,10 @@ def generate(config, ledger, adapters, rel: str, instructions: str, provider: st
         fast_start=True,
         tools="",
     )
+    try:
+        permissions.enforce(provider, adapters[provider], config, req)
+    except permissions.PermissionError_ as exc:
+        raise ArtifactError(str(exc)) from exc
     step = ledger.start_step(record.id, "generate", 1 + len(ledger.steps(record.id)), provider)
     t_call = time.perf_counter()
     res = adapters[provider].run(req)

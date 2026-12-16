@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const DONE = new Set(["awaiting_approval", "completed"]);
-const RESUMABLE = new Set(["paused", "running", "needs_review", "queued"]);
+const RESUMABLE = new Set(["paused", "running", "needs_review", "queued", "cancelled"]);
 const ICONS = {
   awaiting_approval: "pass",
   completed: "check",

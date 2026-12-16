@@ -131,6 +131,61 @@ def cmd_resume(args) -> int:
     return 0 if out.status in ("awaiting_approval", "completed") else 2
 
 
+def cmd_cancel(args) -> int:
+    from . import cancel
+    from .runner import DONE_STATES
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}", args.task_id) or ".." in args.task_id:
+        sys.exit(f"error: invalid task id {args.task_id!r}")
+    root = _root(args)
+    _guard(root)
+    cfg, led = _open(root)
+    try:
+        print(cancel.request(cfg, led, args.task_id, DONE_STATES))
+    except KeyError:
+        sys.exit(f"error: no task {args.task_id}")
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
+    return 0
+
+
+def cmd_permissions(args) -> int:
+    from . import capabilities
+    from . import permissions as P
+
+    cfg, _led = _open(_root(args))
+    try:
+        rules = P.policy(cfg)
+    except P.PermissionError_ as exc:
+        sys.exit(f"error: {exc}")
+    adapters = build_adapters(cfg)
+    rows = []
+    for name, ad in adapters.items():
+        if not cfg.providers[name].enabled:
+            continue
+        caps = capabilities.provider_capabilities(ad)
+        lack_edit = capabilities.missing(ad, P.requires(rules, read_only=False), cfg)
+        lack_read = capabilities.missing(ad, P.requires(rules, read_only=True), cfg)
+        rows.append(
+            {
+                "name": name,
+                "support": {i: caps.get(i, {}).get("status", "unsupported") for i in P.IDS},
+                "edit_runs": not lack_edit,
+                "read_only_runs": not lack_read,
+                "lacks": lack_edit,
+            }
+        )
+    if args.json:
+        print(json.dumps({"rules": rules, "providers": rows}, indent=2))
+        return 0
+    print("Rules ([permissions] in .agentforge/config.toml): " + P.describe(rules))
+    for r in rows:
+        ok = "all runs" if r["edit_runs"] else ("read-only runs only" if r["read_only_runs"] else "not usable")
+        sup = ", ".join(f"{k}={v}" for k, v in r["support"].items())
+        print(f"  {r['name']:<11} {ok:<20} {sup}")
+    return 0
+
+
 def _fmt(v) -> str:
     return "unknown" if v is None else (f"{v:,}" if isinstance(v, int) else f"{v:.4f}")
 
@@ -695,6 +750,12 @@ def main(argv=None) -> int:
     rs = sub.add_parser("resume", help="resume a paused or interrupted task")
     rs.add_argument("task_id")
     rs.set_defaults(fn=cmd_resume)
+    cn = sub.add_parser("cancel", help="stop a task (background run ends now; a foreground run at its next step)")
+    cn.add_argument("task_id")
+    cn.set_defaults(fn=cmd_cancel)
+    pm = sub.add_parser("permissions", help="show the [permissions] rules and which providers can honour them")
+    pm.add_argument("--json", action="store_true")
+    pm.set_defaults(fn=cmd_permissions)
     s = sub.add_parser("status", help="list tasks, or show one task's steps")
     s.add_argument("task_id", nargs="?")
     s.add_argument("--json", action="store_true")

@@ -30,7 +30,8 @@ FIELD_IDS = {
     "tools": "tools.read_only",
 }
 EDIT = "edit.workspace"
-KNOWN = tuple(sorted({*FIELD_IDS.values(), EDIT}))
+PERMISSION_IDS = ("tools.deny_web", "tools.deny_mcp", "exec.command.sandboxed")
+KNOWN = tuple(sorted({*FIELD_IDS.values(), EDIT, *PERMISSION_IDS}))
 
 
 def provider_capabilities(adapter) -> dict[str, dict]:
@@ -39,6 +40,10 @@ def provider_capabilities(adapter) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for field_name, cap_id in FIELD_IDS.items():
         cap = declared.get(field_name)
+        out[cap_id] = cap.to_dict() if cap is not None else {"status": UNVERIFIED}
+    perms = adapter.permission_support() if hasattr(adapter, "permission_support") else {}
+    for cap_id in PERMISSION_IDS:
+        cap = perms.get(cap_id)
         out[cap_id] = cap.to_dict() if cap is not None else {"status": UNVERIFIED}
     can_edit = bool(getattr(adapter, "can_edit", False))
     out[EDIT] = {"status": SUPPORTED if can_edit else UNSUPPORTED, "note": "edits files in the task worktree"}

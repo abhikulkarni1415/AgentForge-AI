@@ -256,6 +256,20 @@ async function resume(task) {
   tree.refresh();
 }
 
+async function cancelTask(task) {
+  let id = task && task.id;
+  if (!id) {
+    const items = tree.tasks.filter((t) => lib.RESUMABLE.has(t.status) && t.status !== "cancelled" && !t.id.includes("--"));
+    if (!items.length) return vscode.window.showInformationMessage("No running or paused tasks.");
+    const pick = await vscode.window.showQuickPick(items.map((t) => ({ label: t.id, description: t.status })));
+    if (!pick) return;
+    id = pick.label;
+  }
+  const res = await cli(["cancel", id], { show: true });
+  tree.refresh();
+  if (res.code === 0) vscode.window.showInformationMessage(`Cancelled ${id}. Its branch is kept; Resume continues it.`);
+}
+
 async function showTask(task) {
   const ws = lib.projectState(root()) === "workspace";
   await cli(ws ? ["workspace", "status", task.id] : ["status", task.id], { show: true });
@@ -360,6 +374,7 @@ function activate(context) {
   reg("agentforge.ask", ask);
   reg("agentforge.runTask", runTask);
   reg("agentforge.resume", resume);
+  reg("agentforge.cancelTask", cancelTask);
   reg("agentforge.refresh", () => tree.refresh());
   reg("agentforge.showTask", showTask);
   reg("agentforge.openWorktree", openWorktree);

@@ -382,3 +382,16 @@ test("an older CLI without the registry leaves the pickers off instead of guessi
   const codex = lib.withPickers([{ name: "codex" }], [{ name: "codex", capabilities: { "reasoning.effort": { status: "supported" } } }], []);
   assert.deepStrictEqual(codex[0].efforts, ["low", "medium", "high"]);
 });
+
+test("stopping a task run records the task as cancelled (branch kept)", async () => {
+  const host = fakeHost({ replies: [{ code: 130, out: "partial log" }, { code: 0, out: "cancelled t1" }] });
+  const c = new ChatController(host);
+  await c.runFile("/p/t1.toml", false, "t1");
+  const cancel = host.calls.find((x) => x.args[0] === "cancel");
+  assert.deepStrictEqual(cancel && cancel.args, ["cancel", "t1"]);
+  assert.ok(c.session().messages.some((m) => /cancelled/.test(m.text || "")));
+});
+
+test("cancelled tasks can be resumed from the task list", () => {
+  assert.strictEqual(lib.contextValue({ id: "t1", status: "cancelled" }), "resumable");
+});

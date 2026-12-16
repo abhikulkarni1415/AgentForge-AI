@@ -7,8 +7,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import cancel as C
 from . import gates as G
-from . import router
+from . import permissions, router
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .handoff import build_handoff
@@ -59,6 +60,7 @@ class Runner:
         for s in self.ledger.steps(task_id):
             if s["status"] == "running":
                 self.ledger.finish_step(s["id"], "interrupted")
+        C.clear(self.config.state_dir, task_id)
         return self._drive(TaskSpec.from_dict(json.loads(row["spec"])))
 
     def revise(self, task_id: str, feedback: str) -> Outcome:
@@ -112,6 +114,8 @@ class Runner:
         )
         author = None
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
             try:
                 author = self._pick_author(spec)
             except router.NoProvider as exc:
@@ -155,6 +159,8 @@ class Runner:
                 continue
             if not spec.require_review:
                 return self._finish(spec, ws, base, results, None, res.text)
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
             verdict, issues = self._review(spec, ws, base, author, attempt)
             if verdict == "approve":
                 return self._finish(spec, ws, base, results, "approved", res.text)
@@ -168,6 +174,17 @@ class Runner:
         )
 
     # ---------------------------------------------------------------- pieces
+    def _cancelled(self, spec) -> bool:
+        """`agentforge cancel` asked this task (or the workspace task it belongs to) to stop."""
+        ids = [spec.id] + [t.split(":", 1)[1] for t in (spec.tags or []) if t.startswith("workspace:")]
+        return any(C.requested(self.config.state_dir, i) for i in ids)
+
+    def _cancel_outcome(self, spec) -> Outcome:
+        self.ledger.update_task(spec.id, status="cancelled")
+        return Outcome(
+            spec.id, "cancelled", f"cancelled; the branch is kept. `agentforge resume {spec.id}` continues it."
+        )
+
     def _pick_author(self, spec) -> str:
         """The coding author through the one routing policy; the decision is kept in the ledger."""
         history, note = None, None
@@ -205,6 +222,7 @@ class Runner:
             resume_session=resume_session,
             model=pc.extra.get("model"),
         )
+        permissions.apply(req, permissions.policy(self.config))
         res = self.adapters[provider].run(req)
         self.ledger.record_usage(
             spec.id,

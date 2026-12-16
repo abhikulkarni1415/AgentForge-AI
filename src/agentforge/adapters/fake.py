@@ -32,6 +32,10 @@ class FakeAdapter(Adapter):
         if name:
             self.name = name
 
+    def permission_support(self):
+        note = "local test double; makes no external call"
+        return {k: Capability(SUPPORTED, note) for k in ("tools.deny_web", "tools.deny_mcp", "exec.command.sandboxed")}
+
     def declared(self):
         caps = super().declared()
         caps["unattended"] = Capability(SUPPORTED, "local test double; makes no external call")

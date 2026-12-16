@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__
+from . import __version__, permissions
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .budget import BudgetTracker
@@ -160,6 +160,11 @@ class Pipeline:
 
         # 1. route (data sharing before preferences); M4 adaptive history only with an active approved policy
         hist, adaptive_note = None, None
+        try:
+            perm_req = permissions.requires(permissions.policy(self.config), read_only=True)
+        except permissions.PermissionError_ as exc:
+            rep.error = str(exc)
+            return rep
         if f["routing"] and not provider and not light:
             from .m4 import adaptive_history
 
@@ -180,6 +185,7 @@ class Pipeline:
                 allow_paid=allow_paid,
                 from_repository=from_repo,
                 history=hist,
+                requires=perm_req,
             )
             if adaptive_note:
                 d.explanation.append(adaptive_note)
@@ -193,6 +199,7 @@ class Pipeline:
                     mode=mode,
                     allow_paid=allow_paid,
                     from_repository=from_repo,
+                    requires=perm_req,
                 )
             rep.route = d.explanation
             if d.refused:
@@ -210,6 +217,7 @@ class Pipeline:
                 mode="manual",
                 allow_paid=allow_paid,
                 from_repository=from_repo,
+                requires=perm_req,
             )
             if d.refused:
                 rep.error = d.refused
@@ -312,6 +320,7 @@ class Pipeline:
                 effort=d.effort,
                 tools=None if code else "",
             )
+            permissions.apply(req, permissions.policy(self.config))
             t0 = time.monotonic()
             res = self.adapters[d.provider].run(req)
             calls += 1

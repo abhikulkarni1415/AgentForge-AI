@@ -17,6 +17,7 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import cancel as C
 from . import gates as G
 from . import router
 from .handoff import build_handoff
@@ -143,6 +144,7 @@ class WorkspaceRunner:
             raise KeyError(task_id)
         if row["status"] in DONE_STATES:
             return Outcome(task_id, row["status"], "already done")
+        C.clear(self.config.state_dir, task_id)
         return self._drive(MultiSpec.from_dict(json.loads(row["spec"])))
 
     # ---------------------------------------------------------------- main loop
@@ -203,6 +205,9 @@ class WorkspaceRunner:
         steps = led.steps(tid)
         rounds_used = sum(1 for s in steps if s["name"] in ("integration", "cross-review") and s["status"] == "failed")
         while True:
+            if C.requested(self.config.state_dir, tid):
+                led.update_task(tid, status="cancelled")
+                return Outcome(tid, "cancelled", f"cancelled; `agentforge workspace resume {tid}` continues it.")
             stop = self._run_parts(spec)
             if stop is not None:
                 return stop

@@ -47,6 +47,9 @@ class RunRequest:
     effort: str | None = None  # low | medium | high
     fast_start: bool = False  # skip loading MCP servers etc. where the CLI allows it
     tools: str | None = None  # built-in tools: None = the CLI's default set; "" = none; "A,B" = only these
+    # Project permission rules (permissions.py). Routing only picks adapters whose permission_support covers them.
+    deny_web: bool = False
+    deny_mcp: bool = False
     # When set, the adapter streams: it calls on_event({"type": "text"|"tool", ...}) while the provider works.
     on_event: Callable[[dict], None] | None = field(default=None, repr=False, compare=False)
 
@@ -130,6 +133,10 @@ class Adapter:
         return []
 
     # --- capability contract (see contract.py) ---
+
+    def permission_support(self) -> dict[str, Capability]:
+        """Which project permission rules this adapter can enforce, by capability ID. Unknown stays unverified."""
+        return {}
 
     def declared(self) -> dict[str, Capability]:
         """What this adapter can do. Anything an adapter does not declare stays unverified."""

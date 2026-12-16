@@ -6,7 +6,7 @@ import json
 
 from ..usage import Usage, as_int
 from .base import Adapter, RunRequest, RunResult
-from .contract import SUPPORTED, UNSUPPORTED, Capability
+from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -35,6 +35,15 @@ class ClaudeAdapter(Adapter):
         )
         return caps
 
+    def permission_support(self):
+        return {
+            "tools.deny_web": Capability(SUPPORTED, "--disallowedTools WebFetch WebSearch"),
+            "tools.deny_mcp": Capability(SUPPORTED, "--strict-mcp-config without --mcp-config loads no MCP server"),
+            "exec.command.sandboxed": Capability(
+                UNVERIFIED, "Bash sandboxing is a settings choice (macOS, Linux, WSL2), not a per-run flag"
+            ),
+        }
+
     def build_command(self, req: RunRequest) -> list[str]:
         cmd = [self.binary, "-p", req.prompt]
         if req.on_event is not None:
@@ -49,7 +58,9 @@ class ClaudeAdapter(Adapter):
             cmd += ["--model", req.model]
         if req.effort:
             cmd += ["--effort", req.effort]
-        if req.fast_start:
+        if getattr(req, "deny_web", False):
+            cmd += ["--disallowedTools", "WebFetch", "WebSearch"]
+        if req.fast_start or getattr(req, "deny_mcp", False):
             # Load no MCP servers for this run (there is no --mcp-config). Not --bare: bare mode ignores the
             # subscription login and needs an API key.
             cmd.append("--strict-mcp-config")

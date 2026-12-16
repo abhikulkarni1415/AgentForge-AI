@@ -36,6 +36,17 @@ class CodexAdapter(Adapter):
     def discover_models(self) -> list[ModelInfo]:
         return _contract.parse_codex_models(_contract.run_command([self.binary, "debug", "models"]))
 
+    def permission_support(self):
+        return {
+            "tools.deny_web": Capability(
+                SUPPORTED, '-c web_search="disabled" (documented config; the default is cached search)'
+            ),
+            "tools.deny_mcp": Capability(UNSUPPORTED, "no documented per-run switch for configured MCP servers"),
+            "exec.command.sandboxed": Capability(
+                SUPPORTED, "--sandbox workspace-write (Seatbelt, bwrap+seccomp, Windows sandbox)"
+            ),
+        }
+
     def build_command(self, req: RunRequest) -> list[str]:
         # `exec` options go before the `resume` subcommand: the Codex CLI rejects `--sandbox` after `resume <id>`
         # ("unexpected argument '--sandbox' found", seen on the owner's machine).
@@ -45,6 +56,8 @@ class CodexAdapter(Adapter):
             cmd += ["--model", req.model]
         if req.effort:
             cmd += ["-c", f"model_reasoning_effort={req.effort}"]
+        if req.deny_web:
+            cmd += ["-c", 'web_search="disabled"']
         if req.resume_session:
             cmd += ["resume", req.resume_session]
         cmd.append(req.prompt)

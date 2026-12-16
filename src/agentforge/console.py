@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import router
+from . import permissions, router
 from .adapters import BUILTIN, RunRequest
 from .adapters.contract import note_substitution
 from .chat_guard import ChatGuard, ChatGuardStop
@@ -451,6 +451,11 @@ def chat(
         tools=speed["tools"],
         on_event=on_event,
     )
+    try:
+        permissions.enforce(provider, adapters[provider], config, req)
+    except permissions.PermissionError_ as exc:
+        ledger.finish_step(step, "failed", detail=str(exc))
+        raise ConsoleError(str(exc)) from exc
     if on_event is not None:
         on_event({"type": "start", "provider": provider, "model": speed["model"], "route": route})
     setup_s = round(time.monotonic() - started, 2)

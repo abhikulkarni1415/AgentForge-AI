@@ -42,6 +42,25 @@ folder (the VS Code panel shows this as **Apply to my folder**). It is the owner
 offered to agents over MCP, never pushes, refuses uncommitted changes in your folder, and aborts cleanly on a
 conflict. `git reset --merge ORIG_HEAD` undoes it.
 
+`agentforge cancel <id>` stops a task. A background run (started over MCP) ends at once together with its provider
+processes; a run in another terminal stops before its next step. The task becomes `cancelled`, its branch and
+worktree are kept, and `agentforge resume <id>` continues it. VS Code: **Cancel Task** in the task list, or Stop
+while a task runs. MCP clients get `agentforge_cancel`.
+
+Project permission rules in `.agentforge/config.toml` apply to every provider run (tasks, chat, ask, plan,
+artifact generation):
+
+```toml
+[permissions]
+web = "deny"          # no web search/fetch: Claude --disallowedTools WebFetch WebSearch, Codex -c web_search="disabled"
+mcp = "deny"          # no MCP servers: Claude --strict-mcp-config (Codex has no per-run switch, so it is skipped)
+sandbox = "required"  # file-changing runs only on a provider with an OS command sandbox (Codex --sandbox)
+```
+
+A provider that cannot enforce a rule is never chosen, and naming it explicitly is refused; nothing is emulated.
+`agentforge permissions` shows the rules and which providers can honour them. Defaults (`allow`, `allow`,
+`provider`) keep the previous behaviour.
+
 ## Quick start
 
 ```bash

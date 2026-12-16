@@ -39,9 +39,19 @@ def pick(
     history: dict | None = None,
     explain: list | None = None,
 ) -> str:
-    """The provider for `role`. `explain`, when given, receives the routing explanation lines."""
+    """The provider for `role`. `explain`, when given, receives the routing explanation lines.
+
+    The project's permission rules ([permissions], see permissions.py) are added as required capabilities, so a
+    provider that cannot enforce them is skipped, with either router."""
+    from . import permissions as P
+
+    try:
+        rules = P.policy(config) if hasattr(config, "table") else dict(P.DEFAULTS)
+    except P.PermissionError_ as exc:
+        raise NoProvider(str(exc)) from exc
+    requires = (*requires, *P.requires(rules, read_only=not need_edit))
     if not unified(config):
-        name = _legacy_pick(role, spec, adapters, config, exclude, need_edit)
+        name = _legacy_pick(role, spec, adapters, config, exclude, need_edit, requires)
         if explain is not None:
             explain.append(f"legacy router chose {name}")
         return name
@@ -74,7 +84,9 @@ def pick(
     return d.provider
 
 
-def _legacy_pick(role: str, spec, adapters, config, exclude=(), need_edit: bool = False) -> str:
+def _legacy_pick(role: str, spec, adapters, config, exclude=(), need_edit: bool = False, requires=()) -> str:
+    from . import capabilities
+
     candidates = []
     if role != "review" and spec.provider:
         candidates.append(spec.provider)
@@ -83,6 +95,8 @@ def _legacy_pick(role: str, spec, adapters, config, exclude=(), need_edit: bool 
     candidates += config.routing.get(role, [])
     for name in dict.fromkeys(candidates):
         if need_edit and not getattr(adapters.get(name), "can_edit", False):
+            continue
+        if requires and name in adapters and capabilities.missing(adapters[name], requires, config):
             continue
         if eligible(name, adapters, config, spec, exclude):
             return name

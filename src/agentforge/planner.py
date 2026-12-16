@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from . import router
+from . import permissions, router
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .multirepo import MultiSpec
@@ -193,6 +193,7 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
         timeout_s=60 * pc.timeout_minutes,
         model=pc.extra.get("model"),
     )
+    permissions.apply(req, permissions.policy(config))
     res = adapters[provider].run(req)
     ledger.record_usage(
         record.id,

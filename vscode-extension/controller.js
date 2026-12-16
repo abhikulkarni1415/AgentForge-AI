@@ -428,7 +428,14 @@ class ChatController {
     live.text = res.out;
     this._save();
     const ok = res.code === 0;
-    if (res.code === 130) this._add({ role: "system", text: "Stopped. Resume it later from the task list." });
+    if (res.code === 130 && taskId) {
+      // The process tree is gone; record the stop so the task shows as cancelled, not as running forever.
+      const c = await this.host.run(["cancel", taskId], {}).done;
+      this._add({
+        role: "system",
+        text: c.code === 0 ? "Stopped and cancelled. The branch is kept; Resume continues it from the task list." : "Stopped. Resume it later from the task list.",
+      });
+    } else if (res.code === 130) this._add({ role: "system", text: "Stopped. Resume it later from the task list." });
     else if (label !== "status")
       this._add({
         role: ok ? "system" : "error",
