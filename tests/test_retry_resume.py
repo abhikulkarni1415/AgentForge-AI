@@ -1,5 +1,6 @@
 """T6: a retry continues the author's own session when the provider can resume; everything else starts fresh."""
 
+import pytest
 from conftest import make_config
 from test_runner import APPROVE, FIX, runner, spec
 
@@ -36,6 +37,58 @@ def test_review_changes_retry_resumes_and_carries_feedback(repo):
     assert "add a test" in author.calls[1].prompt
     assert all(c.resume_session is None for c in reviewer.calls)  # review is always a fresh session
     assert all(c.read_only for c in reviewer.calls)
+
+
+@pytest.mark.parametrize(
+    "first_review",
+    [FakeStep(ok=False, text="review timed out"), FakeStep(text="Review is incomplete.")],
+    ids=["provider-error", "invalid-verdict"],
+)
+def test_resume_retries_review_of_the_same_checkpoint_at_the_author_attempt_limit(repo, first_review):
+    cfg, led = make_config(repo)
+    author = FakeAdapter(script=[FakeStep(writes=FIX)])
+    reviewer = FakeAdapter(script=[first_review, APPROVE])
+    r = runner(cfg, led, author, reviewer)
+    assert r.run(spec(max_attempts=1)).status == "needs_review"
+    assert not led.relevant_handoffs("fix", ["src/**"])
+    assert r.resume("fix-add").status == "awaiting_approval"
+    assert len(author.calls) == 1
+    assert len(reviewer.calls) == 2 and all(call.read_only for call in reviewer.calls)
+    assert reviewer.calls[0].prompt == reviewer.calls[1].prompt
+    assert [s["attempt"] for s in led.steps("fix-add") if s["name"] == "gates"] == [1, 1]
+
+
+def test_resume_retries_interrupted_review_at_the_author_attempt_limit(repo, monkeypatch):
+    cfg, led = make_config(repo)
+    author = FakeAdapter(script=[FakeStep(writes=FIX)])
+    reviewer = FakeAdapter(script=[APPROVE])
+    r = runner(cfg, led, author, reviewer)
+
+    def interrupt(_request):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reviewer, "run", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            r.run(spec(max_attempts=1))
+
+    assert led.task("fix-add")["status"] == "running"
+    assert r.resume("fix-add").status == "awaiting_approval"
+    assert len(author.calls) == 1
+    assert len(reviewer.calls) == 1 and reviewer.calls[0].read_only
+    assert [s["status"] for s in led.steps("fix-add") if s["name"] == "review"] == ["interrupted", "done"]
+
+
+def test_resume_preserves_a_changes_verdict_when_issues_describe_a_reviewer_error(repo):
+    cfg, led = make_config(repo)
+    author = FakeAdapter(script=[FakeStep(writes=FIX)])
+    changes = FakeStep(text='{"verdict": "changes", "issues": "reviewer error: improve the error message"}')
+    reviewer = FakeAdapter(script=[changes, APPROVE])
+    r = runner(cfg, led, author, reviewer)
+
+    assert r.run(spec(max_attempts=1)).status == "failed"
+    assert r.resume("fix-add").status == "failed"
+    assert len(author.calls) == len(reviewer.calls) == 1
 
 
 def test_failed_author_call_makes_next_attempt_fresh(repo):

@@ -45,11 +45,13 @@ class ChatViewProvider {
         const r = self.root();
         if (!r) return { done: Promise.resolve({ code: 1, out: "Open a folder first." }), kill() {} };
         let child;
+        let stopped = false;
         const done = self._env().then((env) => {
+          if (stopped) return { code: 130, out: "" };
           child = lib.spawnCli(cp.spawn, self.python(), lib.cliArgs(r, args), { cwd: r, env, input, onData });
           return child.done;
-        });
-        return { done, kill: () => child && child.kill() };
+        }).catch(() => ({ code: stopped ? 130 : 1, out: stopped ? "" : "Could not prepare the AgentForge process." }));
+        return { done, kill: () => { stopped = true; if (child) child.kill(); } };
       },
       load: () => self.context.workspaceState.get("agentforge.chat"),
       save: (state) => self.context.workspaceState.update("agentforge.chat", state),
@@ -131,6 +133,22 @@ class ChatViewProvider {
         }
         case "openFile":
           return vscode.window.showTextDocument(vscode.Uri.file(msg.path));
+        case "openGeneratedFile": {
+          const root = this.root();
+          if (!root || typeof msg.path !== "string" || path.isAbsolute(msg.path)) return;
+          const underRoot = (base, file) => {
+            const relative = path.relative(base, file);
+            return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+          };
+          const file = path.resolve(root, msg.path);
+          if (!underRoot(root, file)) return;
+          try {
+            if (!underRoot(fs.realpathSync(root), fs.realpathSync(file)) || !fs.statSync(file).isFile()) throw new Error();
+            return await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file));
+          } catch {
+            return vscode.window.showWarningMessage("The generated file is unavailable in this folder.");
+          }
+        }
         default:
           return await this.controller.handle(msg);
       }
@@ -335,11 +353,15 @@ class ChatViewProvider {
     <div id="messages"></div>
     <div id="status"></div>
     <div class="composer">
+      <label class="file-path" id="file-path-row" hidden>File path
+        <input id="file-path" placeholder="docs/guide.md" autocomplete="off" spellcheck="false">
+      </label>
       <textarea id="prompt" rows="2" placeholder="Ask AgentForge…  (Enter to send, Shift+Enter for a new line, / for commands)"></textarea>
       <div class="row">
         <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
         <select id="mode" title="Mode">
           <option value="auto">Auto · answer or change files</option>
+          <option value="create">Create file</option>
           <option value="ask">Ask · read-only</option>
           <option value="plan">Plan · across repos</option>
           <option value="task">Task · isolated worktree</option>

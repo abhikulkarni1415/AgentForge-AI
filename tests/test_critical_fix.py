@@ -187,6 +187,57 @@ def test_write_refuses_secrets(repo):
     cfg, led = make_config(repo)
     with pytest.raises(A.ArtifactError, match="secret"):
         A.write(cfg, led, "keys.txt", "aws = AKIAABCDEFGHIJKLMNOP\n")
+    tid = led.db.execute("SELECT id FROM tasks WHERE status='failed'").fetchone()[0]
+    assert "keys.txt" not in sh(repo, "git", "ls-tree", "-r", "--name-only", f"agentforge/{tid}")
+
+
+def test_artifact_literal_paths_ignored_files_and_committed_bytes(repo):
+    cfg, led = make_config(repo)
+    sh(repo, "git", "config", "core.autocrlf", "true")
+    (repo / ".gitignore").write_text("ignored/\n")
+    (repo / "n1.md").write_text("# Existing\n")
+    sh(repo, "git", "add", ".gitignore", "n1.md")
+    sh(repo, "git", "commit", "-qm", "set up paths")
+    result = A.write(cfg, led, "n[1].md", "# New\r\n")
+    assert result.path == "n[1].md"
+    assert result.bytes == len(b"# New\n")
+    assert sh(repo, "git", "show", f"{result.branch}:n[1].md") == "# New\n"
+    for path in (".", ".GIT/n.md", ".AgentForge/n.md", "NUL.md", "n.md:stream"):
+        with pytest.raises(A.ArtifactError):
+            A.write(cfg, led, path, "# Invalid\n")
+    author = FakeAdapter()
+    with pytest.raises(A.ArtifactError, match="ignored by Git"):
+        A.generate(cfg, led, {"author": author}, "ignored/guide.md", "write a guide", provider="author")
+    assert author.calls == []
+
+
+def test_artifact_refuses_a_symlink_restored_in_the_worktree(repo, tmp_path):
+    cfg, led = make_config(repo)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = repo / "old-link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are unavailable")
+    sh(repo, "git", "config", "core.symlinks", "true")
+    sh(repo, "git", "add", "old-link")
+    sh(repo, "git", "commit", "-qm", "commit a symlink")
+    link.unlink()
+    link.mkdir()
+    with pytest.raises(A.ArtifactError, match="symbolic link"):
+        A.write(cfg, led, "old-link/new/guide.md", "# Guide\n")
+    assert not (outside / "new").exists()
+    assert led.db.execute("SELECT status FROM tasks").fetchone()[0] == "failed"
+
+
+def test_generate_refuses_before_provider_call_without_an_initial_commit(tmp_path):
+    sh(tmp_path, "git", "init", "-q")
+    cfg, led = make_config(tmp_path)
+    author = FakeAdapter()
+    with pytest.raises(A.ArtifactError, match="initial Git commit"):
+        A.generate(cfg, led, {"author": author}, "guide.md", "write a guide", provider="author")
+    assert author.calls == []
 
 
 def test_generate_makes_one_tool_less_call_and_writes_locally(repo):
@@ -207,6 +258,15 @@ def test_generate_fails_without_a_file_when_the_answer_is_invalid(repo):
     with pytest.raises(A.ArtifactError, match="JSON"):
         A.generate(cfg, led, {"author": author}, "x.json", "anything", provider="author")
     assert "artifact" not in sh(repo, "git", "branch")
+
+
+def test_generated_markdown_retains_code_examples(repo):
+    cfg, led = make_config(repo)
+    content = "# Example\n\n```sh\npython -m agentforge --help\n```\n\nMore details.\n"
+    author = FakeAdapter(script=[FakeStep(text="````md\n" + content + "````\n")])
+    res = A.generate(cfg, led, {"author": author}, "guide.md", "write a guide", provider="author")
+    assert sh(repo, "git", "show", f"{res.branch}:guide.md") == content
+    assert A.extract_content(content, markdown=True) == content
 
 
 def test_generate_checks_the_path_before_spending_a_call(repo):

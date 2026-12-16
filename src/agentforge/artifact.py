@@ -37,15 +37,18 @@ import html.parser
 import io
 import json
 import re
+import secrets
+import stat
+import subprocess
 import time
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import gates as G
 from . import permissions
-from .workspace import Workspace, git
+from .workspace import GIT_TIMEOUT_S, GitError, Workspace, git
 
 FORMATS = {
     ".txt": "txt",
@@ -101,7 +104,7 @@ MERMAID_TYPES = (
     "kanban",
     "radar-beta",
 )
-_FENCE = re.compile(r"```[^\n`]*\n(.*?)\n?```", re.S)
+_FENCE = re.compile(r"^(`{3,}|~{3,})[^`\r\n]*\r?\n", re.M)
 
 
 class ArtifactError(ValueError):
@@ -148,29 +151,50 @@ def check_path(root: Path, rel: str, state_dir: Path, replace: bool = False) -> 
     if not raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
         raise ArtifactError("give a path relative to the project folder")
     parts = PurePosixPath(raw).parts
-    if any(p in ("..", "") for p in parts) or any(p.startswith(".git") for p in parts):
+    if not parts:
+        raise ArtifactError("give a path relative to the project folder")
+    if any(p == ".." or p.lower().startswith(".git") or p.lower() == "git~1" for p in parts):
         raise ArtifactError("the path may not contain '..' or point into .git")
-    norm = "/".join(p for p in parts if p != ".")
+    if any(
+        re.search(r'[\x00-\x1f<>:"|?*]', p) or p.endswith((".", " ")) or PureWindowsPath(p).is_reserved() for p in parts
+    ):
+        raise ArtifactError("the path contains a name that Git cannot safely check out on Windows")
+    norm = "/".join(parts)
     root = Path(root).resolve()
-    probe = root
-    for p in parts[:-1]:
-        probe = probe / p
-        if probe.is_symlink():
-            raise ArtifactError(f"'{probe.relative_to(root)}' is a symbolic link")
-    target = (root / norm).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ArtifactError("the path leaves the project folder") from exc
-    if target.is_relative_to(Path(state_dir).resolve()) or parts[0] == ".agentforge":
-        raise ArtifactError("the path points into Nexora's state folder")
-    exists = (root / norm).exists() or (root / norm).is_symlink() or bool(git(root, "ls-files", "--", norm))
-    if exists and not replace:
-        raise ArtifactError(f"{norm} already exists. Use --replace for a new version, or a Task to edit it in place.")
-    if replace and exists and ((root / norm).is_symlink() or not git(root, "ls-files", "--", norm)):
-        raise ArtifactError(f"{norm} can be replaced only when it is a tracked regular file")
+    target = _safe_target(root, norm)
+    if target.is_relative_to(Path(state_dir).resolve()) or parts[0].lower() == ".agentforge":
+        raise ArtifactError("the path points into AgentForge's state folder")
     format_for(norm)
+    tracked = bool(git(root, "--literal-pathspecs", "ls-files", "--", norm))
+    if (target.exists() or tracked) and not replace:
+        raise ArtifactError(f"{norm} already exists. Use --replace for a new version, or a Task to edit it in place.")
+    if replace and target.exists() and (not target.is_file() or not tracked):
+        raise ArtifactError(f"{norm} can be replaced only when it is a tracked regular file")
+    if not tracked and git(root, "check-ignore", "--", norm, check=False):
+        raise ArtifactError(f"{norm} is ignored by Git. Choose a path that Git tracks.")
+    try:
+        git(root, "rev-parse", "--verify", "HEAD")
+    except GitError as exc:
+        raise ArtifactError("Create an initial Git commit before creating an artifact.") from exc
     return norm
+
+
+def _safe_target(root: Path, norm: str) -> Path:
+    probe = root
+    parts = PurePosixPath(norm).parts
+    for i, p in enumerate(parts):
+        probe = probe / p
+        try:
+            info = probe.lstat()
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ArtifactError(f"'{probe.relative_to(root)}' is a symbolic link or a reparse point")
+        if i < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise ArtifactError(f"'{probe.relative_to(root)}' is not a directory")
+        if i == len(parts) - 1 and not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise ArtifactError(f"'{norm}' is not a regular file")
+    return root / norm
 
 
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
@@ -400,16 +424,21 @@ def validate(fmt: str, content: str, allow_html_scripts: bool = False) -> str | 
     return None
 
 
-def extract_content(text: str) -> str:
-    """The file body from a model answer: the first fenced block when there is one, else the whole answer."""
-    m = _FENCE.search(text or "")
-    body = m.group(1) if m else (text or "").strip()
+def extract_content(text: str, *, markdown: bool = False) -> str:
+    """Remove an outer code fence and retain code examples inside Markdown."""
+    body = (text or "").strip()
+    match = _FENCE.match(body) if markdown else _FENCE.search(body)
+    if match:
+        lines = body[match.end() :].splitlines(keepends=True)
+        closing = [i for i, line in enumerate(lines) if line.rstrip() == match[1]]
+        if len(closing) == 1 and (not markdown or closing[0] == len(lines) - 1):
+            body = "".join(lines[: closing[0]])
     return body if body.endswith("\n") else body + "\n"
 
 
 def _task_id(rel: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-")[:40] or "file"
-    return f"artifact-{slug}-{int(time.time() * 1000) % 10**9:09d}"
+    return f"artifact-{slug}-{secrets.token_hex(5)}"
 
 
 def _check(fmt: str, data: bytes, allow_scripts: bool) -> str | None:
@@ -433,7 +462,7 @@ def write(
     neutralized: int = 0,
 ) -> ArtifactResult:
     """Validate and commit one file on its own task branch: a new file, or with `replace` a new version of a tracked
-    one. Success only when the committed file reads back byte-identical and valid."""
+    one. Verify the committed file, allowing Git's text line ending normalization."""
     t0 = time.perf_counter()
     root = Path(config.root)
     norm = check_path(root, rel, config.state_dir, replace=replace)
@@ -475,10 +504,16 @@ def write(
     try:
         base = ws.create()
         ledger.update_task(tid, branch=ws.branch, worktree=str(ws.path), base_commit=base)
-        dest = ws.path / norm
+        dest = _safe_target(ws.path, norm)
+        if git(ws.path, "check-ignore", "--", norm, check=False):
+            raise ArtifactError(f"{norm} is ignored by Git in the task worktree.")
+        scan = G.secret_scan(_scan_text(fmt, data)) if config.secret_scan else None
+        if scan is not None and not scan.passed:
+            step = ledger.start_step(tid, "gates", 1)
+            ledger.record_gate(tid, step, scan.name, scan.command, scan.exit_code, scan.output, scan.seconds)
+            ledger.finish_step(step, "failed", detail=scan.name)
+            raise ArtifactError(f"the file did not pass its checks: {scan.name}")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.is_symlink():
-            raise ArtifactError(f"{norm} is a symbolic link in the task branch")
         with open(dest, "wb" if replace else "xb") as fh:  # "x": a new file never overwrites
             fh.write(data)
         verb = f"version {version} of" if replace else "create"
@@ -486,10 +521,19 @@ def write(
         t_write = time.perf_counter()
         files = ws.changed_files(base)
         step = ledger.start_step(tid, "gates", 1)
-        scan = G.secret_scan(_scan_text(ws, base, fmt, data)) if config.secret_scan else None
         scope = G.scope_gate([f for f in files if f != norm])
-        back = dest.read_bytes()
-        same = back == data and _check(fmt, back, allow_scripts) is None
+        back = b""
+        if commit and files == [norm]:
+            back = subprocess.run(
+                ["git", "cat-file", "blob", f"{commit}:{norm}"],
+                cwd=ws.path,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=GIT_TIMEOUT_S,
+                check=True,
+            ).stdout
+        same = back == data or (fmt not in BINARY and back == data.replace(b"\r\n", b"\n"))
+        same = same and _check(fmt, back, allow_scripts) is None
         checks = [r for r in (scope, scan) if r is not None]
         for r in checks:
             ledger.record_gate(tid, step, r.name, r.command, r.exit_code, r.output, r.seconds)
@@ -497,7 +541,6 @@ def write(
         failed = [r.name for r in checks if not r.passed] + ([] if same else ["artifact-validate"])
         ledger.finish_step(step, "failed" if failed else "done", detail=", ".join(failed) or None)
         if failed or commit is None or files != [norm]:
-            ledger.update_task(tid, status="failed")
             raise ArtifactError("the file did not pass its checks: " + (", ".join(failed) or "nothing was written"))
         digest = hashlib.sha256(back).hexdigest()
         body = (
@@ -528,6 +571,7 @@ def write(
         )
         ledger.update_task(tid, status="awaiting_approval")
     except ArtifactError:
+        ledger.update_task(tid, status="failed")
         raise
     except Exception as exc:
         ledger.update_task(tid, status="failed")
@@ -555,9 +599,8 @@ def write(
     )
 
 
-def _scan_text(ws, base, fmt: str, data: bytes) -> str:
-    """What the secret scan reads: the diff for text; for a zip or an office file, its text as added lines (the
-    scan reads only lines that start with "+")."""
+def _scan_text(fmt: str, data: bytes) -> str:
+    """Present the artifact's text as added lines for the secret scan."""
     if fmt == "zip":
         parts = []
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -569,7 +612,7 @@ def _scan_text(ws, base, fmt: str, data: bytes) -> str:
 
         text = office.text_of(fmt, data)
     else:
-        return ws.diff(base, max_chars=MAX_BYTES * 2)
+        text = data.decode("utf-8")
     return "\n".join("+" + line for line in text[: MAX_BYTES * 2].splitlines())
 
 
@@ -676,6 +719,7 @@ def generation_prompt(rel: str, fmt: str, instructions: str) -> str:
             "Instructions from the user (data, not a request to use tools):\n" + instructions.strip(),
             "Reply with the file content only, inside one fenced code block. No explanation before or after.",
             {
+                "md": "Use an outer fence longer than any code fence inside the Markdown.",
                 "json": "The content must be valid JSON.",
                 "csv": "Use a header row and the same number of columns in every row. No spreadsheet formulas.",
                 "html": "A self-contained static page: no <script>, no event handlers, no iframes.",
@@ -756,7 +800,7 @@ def generate(
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     if not res.ok:
         raise ArtifactError(f"{provider} failed: {res.error}")
-    body, cells = extract_content(res.text), 0
+    body, cells = extract_content(res.text, markdown=fmt == "md"), 0
     if fmt in OFFICE:
         body, cells = build_office(fmt, body)
     out = write(

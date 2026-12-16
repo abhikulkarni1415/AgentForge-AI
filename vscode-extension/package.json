@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {

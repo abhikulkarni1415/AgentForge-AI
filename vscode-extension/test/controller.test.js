@@ -275,7 +275,10 @@ test("auto mode: questions stay read-only, change requests run as a Task and are
   const host = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
   host.suggestTest = () => null;
   const applied = [];
-  host.applyTask = async (id, auto) => applied.push([id, auto]);
+  host.applyTask = async (id, auto) => {
+    applied.push([id, auto]);
+    return { code: 0, out: "" };
+  };
   const c = new ChatController(host);
   await c.send("create docs/USAGE.md", "auto", "auto", "");
   assert.strictEqual(host.calls[0].args[0], "run");
@@ -321,7 +324,10 @@ test("auto mode: one new txt/md/json/csv/html file takes the artifact fast path"
   const host = fakeHost({ replies: [ok] });
   host.fileExists = () => false;
   const applied = [];
-  host.applyTask = async (id, auto) => applied.push([id, auto]);
+  host.applyTask = async (id, auto) => {
+    applied.push([id, auto]);
+    return { code: 0, out: "" };
+  };
   await new ChatController(host).send('create data.json:\n```json\n{"a": 1}\n```', "auto", "auto", "");
   assert.deepStrictEqual(host.calls[0].args.slice(0, 4), ["artifact", "write", "data.json", "--from"]);
   assert.strictEqual(host.calls[0].input, '{"a": 1}\n');
@@ -345,6 +351,108 @@ test("auto mode: one new txt/md/json/csv/html file takes the artifact fast path"
   exists.applyTask = async () => {};
   await new ChatController(exists).send("create notes.txt", "auto", "auto", "");
   assert.strictEqual(exists.calls[0].args[0], "run", "an existing file is changed by a Task, not regenerated");
+});
+
+test("file routing recognizes README and quoted paths and prompts for a missing name", async () => {
+  assert.deepStrictEqual(lib.artifactRequest("create one readme file"), { path: "README.md", content: null });
+  assert.deepStrictEqual(lib.artifactRequest('save "docs\\Release Notes.md"'), { path: "docs/Release Notes.md", content: null });
+  assert.deepStrictEqual(lib.artifactRequest("create docs/café.md"), { path: "docs/café.md", content: null });
+  assert.strictEqual(lib.artifactRequest("how can I create a README?"), null);
+  assert.strictEqual(lib.artifactRequest('create a.md and "config.ini"'), null);
+  assert.strictEqual(lib.artifactRequest("create docs/Release Notes.md"), null);
+  assert.ok(lib.missingArtifactPath("create docs/Release Notes.md"));
+  assert.ok(lib.missingArtifactPath("create one knowledge graph html visualization"));
+  assert.ok(!lib.missingArtifactPath("create analytics.py and a markdown file"));
+  const host = fakeHost();
+  host.fileExists = () => false;
+  const c = new ChatController(host);
+  await c.send("create one markdown file", "auto", "auto");
+  assert.strictEqual(host.calls.length, 0);
+  assert.deepStrictEqual(c.session().messages.at(-1).actions[0].message, {
+    type: "createFileDraft", text: "create one markdown file",
+  });
+});
+
+test("Create file waits for apply and keeps the error and recovery actions in the same chat", async () => {
+  const host = fakeHost({ replies: [
+    { code: 0, out: JSON.stringify({ ok: true, task_id: "artifact-x", path: "-guide.md", format: "md", bytes: 38, branch: "agentforge/artifact-x" }) },
+    CHANGES,
+  ] });
+  let finish;
+  host.applyTask = () => new Promise((resolve) => { finish = resolve; });
+  const c = new ChatController(host);
+  const original = c.session().id;
+  const pending = c.send("````md\n# Usage\n```sh\necho test\n```\n\n````", "auto", "create", "", { filePath: "-guide.md" });
+  await Promise.resolve();
+  assert.strictEqual(c.snapshot().operation.stoppable, false);
+  assert.equal(c.session().messages.some((m) => m.applied || m.actions), false);
+  await c.handle({ type: "newSession" });
+  assert.strictEqual(c.session().id, original);
+  assert.deepStrictEqual(host.calls[0].args.slice(0, 4), ["artifact", "write", "./-guide.md", "--from"]);
+  assert.strictEqual(host.calls[0].input, "# Usage\n```sh\necho test\n```\n\n");
+  finish({ code: 1, out: "A local file already exists at that path." });
+  await pending;
+  const last = c.session().messages.at(-1);
+  assert.equal(last.role, "error");
+  assert.match(last.text, /local file already exists/);
+  assert.deepStrictEqual(last.actions.map((a) => a.message.type), ["retryApply", "reviewChanges"]);
+  assert.equal(c.snapshot().busy, false);
+  host.applyTask = async (id, auto) => {
+    assert.equal(id, "artifact-x");
+    assert.equal(auto, true);
+    return { code: 0, out: "Applied" };
+  };
+  await c.handle(last.actions[0].message);
+  assert.deepStrictEqual(c.session().messages.at(-1).actions[0].message, { type: "openGeneratedFile", path: "-guide.md" });
+  assert.equal(c.snapshot().busy, false);
+});
+
+test("Create file retries a real Git conflict, saves and undoes without a provider or commit", { skip: !process.env.AGENTFORGE_PYTHON }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-file-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => cp.execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "AgentForge Test");
+  git("config", "user.email", "testing@example.invalid");
+  git("config", "core.autocrlf", "true");
+  git("commit", "-qm", "initial", "--allow-empty");
+  const before = git("rev-parse", "HEAD");
+  const host = fakeHost();
+  host.run = (args, { input, onData } = {}) => lib.spawnCli(cp.spawn,
+    process.env.AGENTFORGE_PYTHON, lib.cliArgs(dir, args), { cwd: dir, input, onData, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+  assert.equal((await host.run(["enable"]).done).code, 0);
+  const config = path.join(dir, ".agentforge", "config.toml");
+  fs.writeFileSync(config, fs.readFileSync(config, "utf8").replace('mode = "uncommitted"', 'mode = "commit"'));
+  const filePath = "docs/café notes.md";
+  const content = "# Café\n\n```sh\necho test\n```\n";
+  const file = path.join(dir, filePath);
+  let competingEdit = true;
+  host.applyTask = (id, auto) => {
+    assert.equal(auto, true);
+    if (competingEdit) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "Owner draft\n");
+    }
+    return host.run(["apply", id, "--yes", "--uncommitted"]).done;
+  };
+  const c = new ChatController(host);
+  await c.send("````md\n" + content + "````", "auto", "create", "", { filePath });
+  const conflict = c.session().messages.at(-1);
+  assert.equal(conflict.role, "error", conflict.text);
+  assert.equal(conflict.actions[0].message.type, "retryApply");
+  assert.equal(fs.readFileSync(file, "utf8"), "Owner draft\n");
+  competingEdit = false;
+  fs.unlinkSync(file);
+  await c.handle(conflict.actions[0].message);
+  const result = c.session().messages.at(-1);
+  assert.equal(result.applied, true, result.text);
+  assert.deepStrictEqual(result.actions[0].message, { type: "openGeneratedFile", path: filePath });
+  assert.equal(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n"), content);
+  assert.equal(git("rev-parse", "HEAD"), before);
+  assert.equal(git("diff", "--cached", "--name-only"), "");
+  const id = result.actions.find((a) => a.message.type === "unapplyTask").message.id;
+  assert.equal((await host.run(["unapply", id, "--yes"]).done).code, 0);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test("model and effort pickers go to a named provider only, and the context gauge is posted", async () => {
@@ -424,12 +532,14 @@ test("per-file accept rows come from `changes --json`", () => {
 test("an auto-applied task writes uncommitted changes and offers Review and Undo", async () => {
   const host = fakeHost({ replies: [{ code: 0, out: "verified" }, CHANGES] });
   const applied = [];
-  host.applyTask = async (id, auto) => applied.push([id, auto]);
+  host.applyTask = async (id, auto) => {
+    applied.push([id, auto]);
+    return { code: 0, out: "" };
+  };
   const c = new ChatController(host);
   await c.runFile("/p/t2.toml", false, "t2", true);
-  const auto = c.session().messages.find((m) => /Auto: writing/.test(m.text || ""));
-  assert.match(auto.text, /uncommitted changes/);
-  assert.match(auto.text, /Nothing is committed/);
+  const auto = c.session().messages.find((m) => m.applied);
+  assert.match(auto.text, /changes are uncommitted/);
   assert.deepStrictEqual(auto.actions, [
     { label: "Review changes", message: { type: "reviewChanges", id: "t2" } },
     { label: "Undo apply", message: { type: "unapplyTask", id: "t2" } },

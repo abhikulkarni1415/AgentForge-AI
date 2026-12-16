@@ -82,13 +82,15 @@
       m.files.slice(0, 40).forEach((f) => {
         const b = document.createElement("button");
         b.className = "file";
-        b.title = "Open the diff";
+        const binary = f.added === null || f.added === undefined;
+        b.title = binary ? (m.applied ? "Open file" : "Binary file") : "Open the diff";
         const counts =
-          f.added === null || f.added === undefined
+          binary
             ? '<span class="bin">binary</span>'
             : `<span class="add">+${f.added}</span><span class="del">-${f.deleted}</span>`;
         b.innerHTML = `<span class="path">${esc(f.path)}</span>${counts}`;
-        b.onclick = () => vscode.postMessage({ type: "openDiff", id: m.taskId, path: f.path });
+        b.disabled = binary && !m.applied;
+        b.onclick = () => vscode.postMessage({ type: binary ? "openGeneratedFile" : "openDiff", id: m.taskId, path: f.path });
         box.appendChild(b);
       });
       if (m.files.length > 40) {
@@ -106,7 +108,15 @@
         const b = document.createElement("button");
         b.className = i === 0 ? "primary" : "secondary";
         b.textContent = a.label;
-        b.onclick = () => vscode.postMessage(a.message);
+        b.onclick = () => {
+          if (a.message.type !== "createFileDraft") return vscode.postMessage(a.message);
+          if (state.busy) return;
+          $("#mode").value = "create";
+          $("#mode").dispatchEvent(new Event("change"));
+          if (!$("#prompt").value.trim()) $("#prompt").value = a.message.text;
+          autosize();
+          $("#file-path").focus();
+        };
         row.appendChild(b);
       });
       div.appendChild(row);
@@ -262,27 +272,37 @@
     el.className = pct >= 60 ? "warn" : "";
   }
 
-  function setBusy(on, label, since) {
+  function setBusy(on, label, since, stoppable = true) {
     clearInterval(busyTimer);
     $("#status").classList.toggle("on", on);
     $("#send").textContent = on ? "■" : "↑";
-    $("#send").title = on ? "Stop (Esc)" : "Send (Enter)";
+    $("#send").title = on ? (stoppable ? "Stop (Esc)" : label) : "Send (Enter)";
+    $("#send").setAttribute("aria-label", $("#send").title);
+    $("#send").disabled = on && !stoppable;
+    for (const control of ["#session", "#new", "#delete"]) $(control).disabled = on;
     if (!on) return;
     const start = since || Date.now();
     let i = Math.floor(Math.random() * WORDS.length);
     const tick = () => {
       const secs = Math.round((Date.now() - start) / 1000);
       if (secs % 3 === 0) i = (i + 1) % WORDS.length;
-      $("#status").innerHTML = `<span class="star">✻</span> ${WORDS[i]}… <span>(${secs}s · ${esc(label || "")} · Esc to stop)</span>`;
+      $("#status").innerHTML = `<span class="star">✻</span> ${WORDS[i]}… <span>(${secs}s · ${esc(label || "")}${stoppable ? " · Esc to stop" : ""})</span>`;
     };
     tick();
     busyTimer = setInterval(tick, 1000);
   }
 
   function send() {
-    if (state.busy) return vscode.postMessage({ type: "stop" });
+    if (state.busy) return;
     const text = $("#prompt").value;
     if (!text.trim()) return;
+    const mode = $("#mode").value;
+    const filePath = $("#file-path").value.trim();
+    if (mode === "create" && !filePath) {
+      $("#file-path").focus();
+      toast("Enter a file path, such as docs/guide.md.");
+      return;
+    }
     vscode.postMessage({
       type: "send",
       text,
@@ -291,7 +311,8 @@
       effort: $("#effort").disabled ? "" : $("#effort").value,
       images: attachedImages.slice(),
       web: $("#web").checked,
-      mode: $("#mode").value,
+      mode,
+      filePath,
       test: "",
     });
     attachedImages = [];
@@ -306,19 +327,30 @@
     t.style.height = Math.min(t.scrollHeight, 200) + "px";
   }
 
-  $("#send").addEventListener("click", send);
+  function stop() {
+    if (state.busy && state.operation?.stoppable !== false) vscode.postMessage({ type: "stop" });
+  }
+
+  $("#send").addEventListener("click", () => state.busy ? stop() : send());
   $("#prompt").addEventListener("input", autosize);
   $("#prompt").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.busy) vscode.postMessage({ type: "stop" });
+    if (e.key === "Escape" && !e.isComposing) stop();
   });
   $("#mode").addEventListener("change", () => {
-    vscode.setState({ ...vscode.getState(), mode: $("#mode").value });
+    const mode = $("#mode").value;
+    const create = mode === "create";
+    $("#file-path-row").hidden = !create;
+    $("#prompt").placeholder = create
+      ? "Describe the file, or paste its exact content in a fenced code block."
+      : "Ask AgentForge… (Enter to send, Shift+Enter for a new line, / for commands)";
+    document.querySelector(".composer").classList.toggle("writing-file", create);
+    vscode.setState({ ...vscode.getState(), mode });
   });
   $("#provider").addEventListener("change", () => {
     vscode.setState({ ...vscode.getState(), provider: $("#provider").value });
@@ -437,25 +469,33 @@
       renderMessages();
       renderProviders();
       renderUsage();
-      setBusy(m.busy, "");
+      setBusy(m.busy, m.operation?.label, m.operation?.since, m.operation?.stoppable);
       $("#mode").dispatchEvent(new Event("change"));
     } else if (m.type === "append") {
       if (!state.messages.length) $("#messages").innerHTML = "";
       state.messages.push(m.message);
       $("#messages").appendChild(renderMessage(m.message));
       $("#messages").scrollTop = $("#messages").scrollHeight;
-      if (m.message.role === "user") renderSessions();
+      if (m.message.role === "user") {
+        const session = state.sessions.find((item) => item.id === state.current);
+        if (session && m.title) session.title = m.title;
+        renderSessions();
+      }
     } else if (m.type === "update") {
       const el = document.querySelector(`.msg[data-ts="${m.ts}"] pre`);
       if (el) {
+        const follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         el.textContent = m.text;
-        el.scrollTop = el.scrollHeight;
+        if (follow) el.scrollTop = el.scrollHeight;
       }
+      const message = state.messages.find((item) => item.ts === m.ts);
+      if (message) message.text = m.text;
     } else if (m.type === "live" || m.type === "replace") {
       replaceMessage(m.message);
     } else if (m.type === "busy") {
       state.busy = m.on;
-      setBusy(m.on, m.label, m.since);
+      state.operation = m.on ? m : null;
+      setBusy(m.on, m.label, m.since, m.stoppable);
     } else if (m.type === "providers") {
       state.providers = m.rows || [];
       renderProviders();

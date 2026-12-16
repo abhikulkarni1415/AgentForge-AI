@@ -133,23 +133,20 @@ class Runner:
             if last_author and last_author["status"] == "done" and last_author["session_id"]
             else None
         )
-        author = None
-        pending = self._pending_review(steps) if spec.require_review else None
-        if pending is not None:
-            # The author's work passed its gates and only the review could not run (reviewer CLI missing,
-            # interrupted, ...). Run the review again; another author attempt would only spend tokens.
-            p_author, p_attempt = pending
-            ok, gate_report, results = self._gates(spec, ws, base, p_attempt)
-            if ok:
-                verdict, issues = self._review(spec, ws, base, p_author, p_attempt)
-                if verdict == "approve":
-                    return self._finish(spec, ws, base, results, "approved", "")
-                if verdict == "unavailable":
-                    led.update_task(tid, status="needs_review")
-                    return Outcome(tid, "needs_review", issues)
-                feedback = "An independent reviewer requested changes:\n" + issues
-            else:
-                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
+        if (
+            spec.require_review
+            and last_author
+            and last_author["status"] == "done"
+            and last_good
+            and last_good == last_author["commit_sha"]
+            and (row["status"] == "needs_review" or self._pending_review(steps) is not None)
+        ):
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
+            result, feedback = self._verify(spec, ws, base, last_author["attempt"], last_author["provider"], "")
+            if result is not None:
+                return result
+
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             if self._cancelled(spec):
                 return self._cancel_outcome(spec)
@@ -180,35 +177,42 @@ class Runner:
             if res.session_id:
                 prev = (author, res.session_id)
 
-            ok, gate_report, results = self._gates(spec, ws, base, attempt)
-            if not ok:
-                missing = next((m for m in map(G.missing_tool, results) if m), None)
-                if missing:
-                    # The test command cannot run on this machine; another author attempt would only spend tokens.
-                    led.update_task(tid, status="paused")
-                    return Outcome(
-                        tid,
-                        "paused",
-                        f"the test command could not run here ({missing}). Install the tool or change the "
-                        f"acceptance command, then `agentforge resume {tid}`.",
-                    )
-                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
-                continue
-            if not spec.require_review:
-                return self._finish(spec, ws, base, results, None, res.text)
-            if self._cancelled(spec):
-                return self._cancel_outcome(spec)
-            verdict, issues = self._review(spec, ws, base, author, attempt)
-            if verdict == "approve":
-                return self._finish(spec, ws, base, results, "approved", res.text)
-            if verdict == "unavailable":
-                led.update_task(tid, status="needs_review")
-                return Outcome(tid, "needs_review", issues)
-            feedback = "An independent reviewer requested changes:\n" + issues
+            result, feedback = self._verify(spec, ws, base, attempt, author, res.text)
+            if result is not None:
+                return result
         led.update_task(tid, status="failed")
         return Outcome(
             tid, "failed", f"no verified result after {spec.max_attempts} attempts. Last feedback: {feedback[:400]}"
         )
+
+    def _verify(self, spec, ws, base, attempt, author, notes) -> tuple[Outcome | None, str]:
+        tid = spec.id
+        ok, gate_report, results = self._gates(spec, ws, base, attempt)
+        if not ok:
+            missing = next((m for m in map(G.missing_tool, results) if m), None)
+            if missing:
+                self.ledger.update_task(tid, status="paused")
+                return (
+                    Outcome(
+                        tid,
+                        "paused",
+                        f"the test command could not run here ({missing}). Install the tool or change the "
+                        f"acceptance command, then `agentforge resume {tid}`.",
+                    ),
+                    "",
+                )
+            return None, "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
+        if self._cancelled(spec):
+            return self._cancel_outcome(spec), ""
+        if not spec.require_review:
+            return self._finish(spec, ws, base, results, None, notes), ""
+        verdict, issues = self._review(spec, ws, base, author, attempt)
+        if verdict == "approve":
+            return self._finish(spec, ws, base, results, "approved", notes), ""
+        if verdict == "unavailable":
+            self.ledger.update_task(tid, status="needs_review")
+            return Outcome(tid, "needs_review", issues), ""
+        return None, "An independent reviewer requested changes:\n" + issues
 
     # ---------------------------------------------------------------- pieces
     @staticmethod
@@ -219,19 +223,17 @@ class Runner:
         if last_author is None or steps[last_author]["status"] != "done":
             return None
         after = steps[last_author + 1 :]
-        gates = [s for s in after if s["name"] == "gates"]
-        reviews = [s for s in after if s["name"] == "review"]
-        if not gates or gates[-1]["status"] != "done":
+        if any(s["name"] == "external" for s in after):
             return None
-        if reviews:
-            r = reviews[-1]
-            no_verdict = r["status"] == "interrupted" or (
-                r["status"] == "failed" and str(r["detail"] or "").startswith("reviewer error")
-            )
-            if not no_verdict:
+        gate = next((s for s in reversed(after) if s["name"] == "gates" and s["status"] != "interrupted"), None)
+        if gate is None or gate["status"] != "done":
+            return None
+        review = next((s for s in reversed(after) if s["name"] == "review"), None)
+        if review is not None and review["status"] != "interrupted":
+            if review["status"] != "failed" or not (review["detail"] or "").startswith("reviewer error:"):
                 return None
-        a = steps[last_author]
-        return a["provider"], int(a["attempt"])
+        author = steps[last_author]
+        return author["provider"], author["attempt"]
 
     def _cancelled(self, spec) -> bool:
         """`agentforge cancel` asked this task (or the workspace task it belongs to) to stop."""
@@ -345,13 +347,18 @@ class Runner:
         if not res.ok:
             self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")
             return "unavailable", f"reviewer {reviewer} failed: {res.error}"
-        verdict, issues = parse_verdict(res.text)
+        verdict, issues = parse_verdict(res.text, invalid="unavailable")
         note = "" if independent else " (same provider, fresh read-only session)"
+        detail = issues or verdict
+        if verdict == "unavailable":
+            detail = f"reviewer error: {issues}"
+        elif verdict == "changes" and issues:
+            detail = f"Reviewer requested changes:\n{issues}"
         self.ledger.finish_step(
             sid,
             "done" if verdict == "approve" else "failed",
             session_id=res.session_id,
-            detail=(issues or verdict) + note,
+            detail=detail + note,
         )
         return verdict, issues
 
@@ -449,7 +456,7 @@ class Runner:
         )
 
 
-def parse_verdict(text: str) -> tuple[str, str]:
+def parse_verdict(text: str, *, invalid: str = "changes") -> tuple[str, str]:
     for raw in reversed(_VERDICT.findall(text or "")):
         try:
             data = json.loads(raw)
@@ -459,4 +466,4 @@ def parse_verdict(text: str) -> tuple[str, str]:
         if v in ("approve", "changes"):
             issues = data.get("issues") or []
             return v, "\n".join(f"- {i}" for i in issues) if isinstance(issues, list) else str(issues)
-    return "changes", "- Reviewer did not return a valid verdict line; treat as not approved."
+    return invalid, "Reviewer did not return a valid verdict line. Review is still pending."
