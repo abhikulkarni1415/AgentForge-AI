@@ -482,3 +482,16 @@ test("workflow run ids are accepted by the CLI", () => {
   assert.match(id, /^[\w.-]{1,80}$/);
   assert.ok(id.startsWith("bug-fix-x-"));
 });
+
+test("independent review can be switched off by the owner's setting", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "ok" }] });
+  host.reviewOn = () => false;
+  host.suggestTest = () => "pytest -q";
+  const c = new ChatController(host);
+  await c.send("fix the bug", "auto", "task", "");
+  const toml = Object.values(host.files)[0];
+  assert.match(toml, /require_review = false/);
+  assert.ok(c.session().messages.some((m) => /Independent review is off/.test(m.text || "")));
+  // default: review stays on
+  assert.doesNotMatch(lib.taskToml("x y", ["pytest -q"], 1).body, /require_review/);
+});

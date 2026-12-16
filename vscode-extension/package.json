@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -250,6 +250,11 @@
           "default": 10,
           "minimum": 0,
           "description": "Refresh the task list this often while a task is running. 0 turns it off."
+        },
+        "agentforge.independentReview": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tasks from the chat panel get an independent review by a second provider (for example Codex reviews Claude's work) before they count as verified. Turn off to skip it: faster and cheaper, but only the tests and checks guard the change. Changes still arrive as uncommitted changes for you to review and commit."
         }
       }
     },

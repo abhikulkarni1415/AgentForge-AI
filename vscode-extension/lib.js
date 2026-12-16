@@ -222,7 +222,7 @@ function tomlString(s) {
   return JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
 }
 
-function taskToml(objective, acceptance, now = Date.now()) {
+function taskToml(objective, acceptance, now = Date.now(), { review = true } = {}) {
   const id = `${slug(objective, 30)}-${now.toString(36).slice(-5)}`;
   const tests = (Array.isArray(acceptance) ? acceptance : [acceptance]).map((c) => String(c).trim()).filter(Boolean);
   if (!tests.length) throw new Error("A task needs at least one test command that proves it works.");
@@ -231,6 +231,8 @@ function taskToml(objective, acceptance, now = Date.now()) {
     `id = ${tomlString(id)}`,
     `objective = ${tomlString(objective)}`,
     `acceptance = [${tests.map(tomlString).join(", ")}]`,
+    // The owner's setting "agentforge.independentReview" = false: tests/gates only, no second-provider review.
+    ...(review ? [] : ["require_review = false"]),
     "",
   ].join("\n");
   return { id, body };
