@@ -71,6 +71,15 @@ class Config:
     secret_scan: bool
     repos: dict[str, Path] = field(default_factory=dict)
     state_root: Path | None = None
+    raw: dict = field(default_factory=dict)  # the whole parsed TOML, for M2 tables such as [data_sharing]
+
+    def table(self, name: str) -> dict:
+        val = self.raw.get(name)
+        return dict(val) if isinstance(val, dict) else {}
+
+    @property
+    def data_sharing(self) -> dict:
+        return self.table("data_sharing")
 
     @property
     def state_dir(self) -> Path:
@@ -107,6 +116,7 @@ class Config:
             always_gates=list(gates.get("always", [])),
             secret_scan=bool(gates.get("secret_scan", True)),
             repos={name: (root / r["path"]).resolve() for name, r in data.get("repos", {}).items()},
+            raw=data,
         )
 
     @classmethod

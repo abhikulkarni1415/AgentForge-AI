@@ -71,6 +71,45 @@ def cmd_models(args) -> int:
     return 0
 
 
+# --- route (Phase 3) ---
+
+
+def cmd_route(args) -> int:
+    from dataclasses import asdict
+
+    from .registry import Registry, RegistryError
+    from .routing_policy import route
+
+    root = _root(args)
+    cfg = Config.load(root)
+    adapters = build_adapters(cfg)
+    prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
+    try:
+        reg = Registry.load(cfg.state_dir)
+        reg.sync(cfg, adapters)
+    except RegistryError as exc:
+        sys.exit(f"error: {exc}")
+    d = route(
+        prompt,
+        cfg,
+        adapters,
+        reg,
+        role=args.role,
+        mode=args.mode,
+        provider=args.provider,
+        model=args.model,
+        allow_paid=args.allow_paid,
+        from_repository=args.repo_content,
+    )
+    if args.json:
+        _print_json(asdict(d))
+    else:
+        print(d.summary())
+        for line in d.explanation:
+            print(f"  - {line}")
+    return 1 if d.refused else 0
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -82,3 +121,13 @@ def register(sub) -> None:
     m.add_argument("--reasoning", help="add: comma-separated reasoning levels")
     m.add_argument("--json", action="store_true")
     m.set_defaults(fn=cmd_models)
+    r = sub.add_parser("route", help="explain which provider, model and effort a request would use (no call)")
+    r.add_argument("prompt", help="the request text, or - for stdin")
+    r.add_argument("--mode", default="auto", choices=["auto", "eco", "fast", "balanced", "deep", "manual"])
+    r.add_argument("--role", default="coding")
+    r.add_argument("--provider")
+    r.add_argument("--model")
+    r.add_argument("--allow-paid", action="store_true")
+    r.add_argument("--repo-content", action="store_true", help="the request carries repository content")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(fn=cmd_route)
