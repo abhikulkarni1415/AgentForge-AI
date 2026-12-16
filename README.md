@@ -212,6 +212,16 @@ compatibility rules and the rollback guide are in [docs/REBRANDING.md](docs/REBR
 The M1 post-benchmark against the P2 live baseline, including the Kernel overhead and what was not measured, is in
 [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
+### M1 acceptance
+
+The M1 acceptance checklist, with each gate's state and the open items, is in
+[docs/M1_ACCEPTANCE.md](docs/M1_ACCEPTANCE.md).
+
+### M2 handoff
+
+What M2 starts from, including the provider interfaces, the usage semantics and the known limitations, is in
+[docs/M2_HANDOFF.md](docs/M2_HANDOFF.md).
+
 ## Development
 
 ```bash

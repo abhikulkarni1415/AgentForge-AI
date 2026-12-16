@@ -122,3 +122,14 @@ def test_benchmark_report_is_linked_and_states_the_rule():
     assert "under the 100 ms limit" in doc
     assert "## Not measured" in doc
     assert "docs/BENCHMARK.md" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_m1_acceptance_and_m2_handoff_are_linked():
+    acceptance = (ROOT / "docs" / "M1_ACCEPTANCE.md").read_text(encoding="utf-8")
+    handoff = (ROOT / "docs" / "M2_HANDOFF.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "docs/M1_ACCEPTANCE.md" in readme
+    assert "docs/M2_HANDOFF.md" in readme
+    assert "FreeLLMAPI" in acceptance and "Open" in acceptance
+    assert "M2_HANDOFF.md" in acceptance
+    assert "## Known limitations" in handoff
