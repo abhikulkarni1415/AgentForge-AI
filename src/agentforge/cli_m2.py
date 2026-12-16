@@ -155,6 +155,42 @@ def cmd_benchmark(args) -> int:
     return 0
 
 
+# --- index and retrieval (Phases 5 and 6) ---
+
+
+def cmd_index(args) -> int:
+    from dataclasses import asdict
+
+    from .index import Index, retrieve
+
+    root = _root(args)
+    cfg = Config.load(root)
+    idx = Index.for_config(cfg)
+    try:
+        if args.action in ("update", "rebuild"):
+            stats = idx.update(root, full=args.action == "rebuild")
+            _print_json(stats) if args.json else print(", ".join(f"{k} {v}" for k, v in stats.items() if k != "head"))
+            return 0
+        if args.action == "status":
+            out = {"summary": idx.summary(root), "stale": idx.stale(root)[:50]}
+            _print_json(out)
+            return 0
+        if not args.query:
+            sys.exit("error: `index search` needs a query")
+        idx.update(root)
+        hits = retrieve(idx, root, " ".join(args.query), limit=args.limit, max_lines=args.max_lines)
+        if args.json:
+            _print_json([asdict(h) for h in hits])
+        else:
+            for h in hits:
+                print(f"--- {h.provenance()} [{h.kind}] blob {(h.blob or '-')[:10]}\n{h.text}")
+        return 0
+    except RuntimeError as exc:
+        sys.exit(f"error: {exc}")
+    finally:
+        idx.close()
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -185,3 +221,10 @@ def register(sub) -> None:
     b.add_argument("--named", action="store_true", help="also run providers whose unattended use is unverified")
     b.add_argument("--json", action="store_true")
     b.set_defaults(fn=cmd_benchmark)
+    ix = sub.add_parser("index", help="local repository index: update, rebuild, status, search")
+    ix.add_argument("action", choices=["update", "rebuild", "status", "search"])
+    ix.add_argument("query", nargs="*")
+    ix.add_argument("--limit", type=int, default=8)
+    ix.add_argument("--max-lines", type=int, default=60)
+    ix.add_argument("--json", action="store_true")
+    ix.set_defaults(fn=cmd_index)
