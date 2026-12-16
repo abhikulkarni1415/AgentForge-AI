@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -93,7 +93,7 @@
       },
       {
         "command": "agentforge.applyTask",
-        "title": "Apply Task to My Folder (merge, no push)",
+        "title": "Apply Task to My Folder (uncommitted changes, you commit)",
         "category": "AgentForge",
         "icon": "$(git-merge)"
       },
@@ -105,9 +105,15 @@
       },
       {
         "command": "agentforge.applyFiles",
-        "title": "Accept Some Files of a Task (one commit, no push)",
+        "title": "Accept Some Files of a Task (uncommitted changes)",
         "category": "AgentForge",
         "icon": "$(checklist)"
+      },
+      {
+        "command": "agentforge.reviewChanges",
+        "title": "Review Changes of a Task (diff per file, accept or reject)",
+        "category": "AgentForge",
+        "icon": "$(diff)"
       },
       {
         "command": "agentforge.unapplyTask",
@@ -199,6 +205,10 @@
         {
           "command": "agentforge.openWorktree",
           "when": "view == agentforgeTasks && viewItem =~ /worktree|resumable/"
+        },
+        {
+          "command": "agentforge.reviewChanges",
+          "when": "view == agentforgeTasks && viewItem == worktree-applicable"
         },
         {
           "command": "agentforge.applyTask",

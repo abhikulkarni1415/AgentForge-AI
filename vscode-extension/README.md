@@ -24,14 +24,16 @@ icon in the left activity bar → Open AgentForge Chat.
     command, gets an independent review, and stops for you. There is no test box: the panel uses the project's own test command when it finds one
     (`npm test`, `npm run build`, `python -m pytest -q`, `cargo test`, `go test ./...`); when there is none (for
     example a Markdown-only change), the task is checked by the independent review and `git diff --check` only. When the task is
-    verified, click **Apply to my folder**: after you confirm, the branch is merged into the branch checked out in
-    your folder. Nothing is pushed; `git reset --merge ORIG_HEAD` undoes it. Apply refuses when your folder has
-    uncommitted changes, and a merge conflict leaves your folder unchanged. In a workspace, Task makes a plan first.
+    verified, the chat lists the changed files (click one for its diff). **Review changes** opens each file in VS
+    Code's diff editor with Accept all / Accept chosen files / Reject. **Apply to my folder** writes the changes into
+    your folder as uncommitted changes: they appear in Source Control and you commit them yourself. Nothing is
+    committed or pushed for you; **Undo apply** takes them back out. A conflict with your own edits leaves your folder
+    unchanged. In a workspace, Task makes a plan first.
   - **Auto · answer or change files** (the default): a question gets a read-only answer (like Ask). A request to change
     something ("create docs/USAGE.md", "fix the login bug") runs as a Task and, once it is verified (tests and
     independent review passed), is applied to your folder without another click. Choosing Auto is your standing
-    consent for that merge; nothing is pushed, a failed or unreviewed task is never applied, and
-    `git reset --merge ORIG_HEAD` undoes the last apply. Questions start with what/why/how/… or end with "?".
+    consent for writing the changes (uncommitted, into Source Control); nothing is committed or pushed, a failed or
+    unreviewed task is never applied, and **Undo apply** takes the changes back out. Questions start with what/why/how/… or end with "?".
 - **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
   Follow-up messages continue the same provider conversation.
 - **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and
@@ -119,7 +121,8 @@ What you can do:
 | Make This Folder a Multi-Repo Workspace | Finds the git repositories inside the open folder and lets you pick them |
 | Plan a Change Across Repositories | You type a request; AgentForge writes a plan and opens it |
 | Run Task File | Runs the open `.toml` task or plan (also on right-click of a `.toml` file) |
-| Apply Task to My Folder | Merges a verified task's branch into your checked-out branch after you confirm; no push (also on right-click of a verified task) |
+| Review Changes of a Task | Diff per changed file, then Accept all, Accept chosen files or Reject (also on right-click of a verified task) |
+| Apply Task to My Folder | Writes a verified task's changes into your folder as uncommitted changes (Source Control) after you confirm; you commit (also on right-click) |
 | Resume Task | Continues a paused task (also on right-click in the task list) |
 | Show Task Details | Prints the steps of a task (also by clicking it in the list) |
 | Open Worktree in New Window | Opens the isolated copy a task worked in, to read its changes |

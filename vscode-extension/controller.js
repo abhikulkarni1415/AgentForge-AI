@@ -407,16 +407,39 @@ class ChatController {
       text: `Created \`${data.path}\` (${data.format}, ${data.bytes} bytes, checked)${secs} on branch \`${data.branch}\`.`,
     });
     this._save();
-    if (this.host.applyTask) {
-      this._add({
-        role: "system",
-        text: `Auto: applying \`${data.branch}\` to your folder (no push).`,
-        actions: [{ label: "Undo apply", message: { type: "unapplyTask", id: data.task_id } }],
-      });
-      await this.host.applyTask(data.task_id, true);
-    }
+    if (this.host.applyTask) await this._autoApply(data.task_id);
     this.host.post({ type: "refreshTasks" });
     if (!write) await this.refreshUsage();
+  }
+
+  // The changed-files card of a task (click a file to see its diff). Empty when the list is not available.
+  async _files(taskId) {
+    try {
+      const res = await this.host.run(["changes", taskId, "--json"], {}).done;
+      if (res.code !== 0) return {};
+      const files = lib.fileRows(JSON.parse(res.out));
+      return files.length ? { files, taskId } : {};
+    } catch {
+      return {};
+    }
+  }
+
+  // Auto mode: the changes are written into the folder as uncommitted changes. Nothing is committed: the owner
+  // reviews them in Source Control and commits them.
+  async _autoApply(taskId) {
+    this._add({
+      role: "system",
+      text:
+        `Auto: writing the changes of \`agentforge/${taskId}\` into your folder as **uncommitted changes**. ` +
+        "Nothing is committed or pushed: review them in Source Control and commit them yourself.",
+      actions: [
+        { label: "Review changes", message: { type: "reviewChanges", id: taskId } },
+        { label: "Undo apply", message: { type: "unapplyTask", id: taskId } },
+      ],
+      ...(await this._files(taskId)),
+    });
+    this._save();
+    await this.host.applyTask(taskId, true);
   }
 
   async runFile(path, multi, taskId, autoApply = false) {
@@ -452,20 +475,13 @@ class ChatController {
         role: ok ? "system" : "error",
         text: ok
           ? taskId
-            ? `Verified. The changes are on branch \`agentforge/${taskId}\`. Click **Apply to my folder** to merge ` +
-              "them into your checked-out branch (nothing is pushed), or review the branch first."
+            ? `Verified. The changes are on branch \`agentforge/${taskId}\`. **Review changes** shows each file's ` +
+              "diff; **Apply to my folder** writes them as uncommitted changes (Source Control). You commit them."
             : "Verified. Review the branch `agentforge/…` and merge it yourself."
           : "The run stopped before it was verified. The log above says why; resume it from the task list.",
-        ...(ok && taskId && !autoApply ? { actions: lib.verifiedActions(taskId) } : {}),
+        ...(ok && taskId && !autoApply ? { actions: lib.verifiedActions(taskId), ...(await this._files(taskId)) } : {}),
       });
-    if (ok && taskId && autoApply && this.host.applyTask) {
-      this._add({
-        role: "system",
-        text: `Auto: applying \`agentforge/${taskId}\` to your folder (no push).`,
-        actions: [{ label: "Undo apply", message: { type: "unapplyTask", id: taskId } }],
-      });
-      await this.host.applyTask(taskId, true);
-    }
+    if (ok && taskId && autoApply && this.host.applyTask) await this._autoApply(taskId);
     this.host.post({ type: "refreshTasks" });
     await this.refreshUsage();
   }

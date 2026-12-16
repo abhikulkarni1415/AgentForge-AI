@@ -220,17 +220,28 @@ test("real CLI round trip: chat with a configured provider and usage per provide
   assert.ok(c.providers.some((p) => p.name === "local" && p.enabled));
 });
 
-test("a verified task offers Apply to my folder; a failed one does not", async () => {
-  const host = fakeHost({ replies: [{ code: 0, out: "fix: awaiting_approval" }, USAGE] });
+const CHANGES = { code: 0, out: JSON.stringify([{ path: "src/a.py", added: 3, deleted: 1 }, { path: "logo.png", added: null, deleted: null }]) };
+
+test("a verified task offers Review changes and Apply; a failed one does not", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "fix: awaiting_approval" }, CHANGES, USAGE] });
   const c = new ChatController(host);
   await c.send("fix the bug", "auto", "task", "pytest -q");
   const id = Object.keys(host.files)[0].split("/").pop().replace(/\.toml$/, "");
   const done = c.session().messages.at(-1);
   assert.deepStrictEqual(done.actions, [
+    { label: "Review changes", message: { type: "reviewChanges", id } },
     { label: "Apply to my folder", message: { type: "applyTask", id } },
     { label: "Choose files…", message: { type: "applyFiles", id } },
   ]);
   assert.match(done.text, new RegExp(`agentforge/${id}`));
+  assert.match(done.text, /uncommitted/);
+  // The changed-files card: one row per file, the click opens the diff.
+  assert.strictEqual(done.taskId, id);
+  assert.deepStrictEqual(done.files, [
+    { path: "src/a.py", added: 3, deleted: 1 },
+    { path: "logo.png", added: null, deleted: null },
+  ]);
+  assert.ok(host.calls.some((x) => x.args[0] === "changes" && x.args[1] === id && x.args[2] === "--json"));
 
   const bad = fakeHost({ replies: [{ code: 2, out: "fix: failed" }, USAGE] });
   const c2 = new ChatController(bad);
@@ -410,13 +421,33 @@ test("per-file accept rows come from `changes --json`", () => {
   ]);
 });
 
-test("an auto-applied task offers Undo apply", async () => {
-  const host = fakeHost({ replies: [{ code: 0, out: "verified" }] });
-  host.applyTask = async () => {};
+test("an auto-applied task writes uncommitted changes and offers Review and Undo", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "verified" }, CHANGES] });
+  const applied = [];
+  host.applyTask = async (id, auto) => applied.push([id, auto]);
   const c = new ChatController(host);
   await c.runFile("/p/t2.toml", false, "t2", true);
-  const auto = c.session().messages.find((m) => /Auto: applying/.test(m.text || ""));
-  assert.deepStrictEqual(auto.actions, [{ label: "Undo apply", message: { type: "unapplyTask", id: "t2" } }]);
+  const auto = c.session().messages.find((m) => /Auto: writing/.test(m.text || ""));
+  assert.match(auto.text, /uncommitted changes/);
+  assert.match(auto.text, /Nothing is committed/);
+  assert.deepStrictEqual(auto.actions, [
+    { label: "Review changes", message: { type: "reviewChanges", id: "t2" } },
+    { label: "Undo apply", message: { type: "unapplyTask", id: "t2" } },
+  ]);
+  assert.strictEqual(auto.files.length, 2);
+  assert.deepStrictEqual(applied, [["t2", true]]);
+});
+
+test("review picker: accept all, accept chosen, reject, then one diff row per file", () => {
+  const items = lib.reviewItems("t9", lib.fileRows(JSON.parse(CHANGES.out)));
+  assert.deepStrictEqual(items.map((i) => i.action), ["all", "some", "reject", undefined, "diff", "diff"]);
+  assert.match(items[0].description, /nothing committed/);
+  assert.deepStrictEqual(items.slice(4).map((i) => [i.path, i.description, i.binary]), [
+    ["src/a.py", "+3 -1", false],
+    ["logo.png", "binary", true],
+  ]);
+  const q = lib.gitQuery("agentforge/t9", "docs/a b&c.md");
+  assert.deepStrictEqual(lib.parseGitQuery(q), { ref: "agentforge/t9", path: "docs/a b&c.md" });
 });
 
 test("images and web search are passed to `chat` as provider features", async () => {

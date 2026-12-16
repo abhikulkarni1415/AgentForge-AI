@@ -72,6 +72,33 @@
       meta.appendChild(copy);
       div.appendChild(meta);
     }
+    if (m.files && m.files.length) {
+      const box = document.createElement("div");
+      box.className = "files";
+      const head = document.createElement("div");
+      head.className = "files-head";
+      head.textContent = `${m.files.length} file${m.files.length === 1 ? "" : "s"} changed`;
+      box.appendChild(head);
+      m.files.slice(0, 40).forEach((f) => {
+        const b = document.createElement("button");
+        b.className = "file";
+        b.title = "Open the diff";
+        const counts =
+          f.added === null || f.added === undefined
+            ? '<span class="bin">binary</span>'
+            : `<span class="add">+${f.added}</span><span class="del">-${f.deleted}</span>`;
+        b.innerHTML = `<span class="path">${esc(f.path)}</span>${counts}`;
+        b.onclick = () => vscode.postMessage({ type: "openDiff", id: m.taskId, path: f.path });
+        box.appendChild(b);
+      });
+      if (m.files.length > 40) {
+        const more = document.createElement("div");
+        more.className = "files-head";
+        more.textContent = `… and ${m.files.length - 40} more (Review changes lists them all)`;
+        box.appendChild(more);
+      }
+      div.appendChild(box);
+    }
     if (m.actions && m.actions.length) {
       const row = document.createElement("div");
       row.className = "actions";

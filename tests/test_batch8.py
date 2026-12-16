@@ -123,7 +123,7 @@ def test_cli_apply_files_unapply_changes_checkpoints(repo, capsys):
     assert main(["-C", str(repo), "changes", "two-files", "--json"]) == 0
     assert len(json.loads(capsys.readouterr().out)) == 3
     assert main(["-C", str(repo), "apply", "two-files", "--files", "src/new.py"]) == 2  # no --yes
-    assert main(["-C", str(repo), "apply", "two-files", "--yes", "--files", "src/new.py"]) == 0
+    assert main(["-C", str(repo), "apply", "two-files", "--yes", "--commit", "--files", "src/new.py"]) == 0
     assert "applied the chosen files" in capsys.readouterr().out
     assert main(["-C", str(repo), "unapply", "two-files"]) == 2
     assert main(["-C", str(repo), "unapply", "two-files", "--yes"]) == 0

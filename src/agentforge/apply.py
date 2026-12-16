@@ -12,6 +12,10 @@ M5 Batch 8 adds, with the same rules (owner only, ``--yes``, clean folder, never
 - ``changes``: the files a verified task changed, with line counts, so the owner can choose;
 - per-file accept: ``apply <id> --files a b`` brings only those files' changes in, as one commit made by
   ``git apply --index`` (all or nothing: if one file does not apply, nothing changes);
+- uncommitted apply (the default since M5, owner's request): the task's changes are written into the owner's
+  folder as uncommitted changes (``git apply``, all or nothing), so they show in the editor's Source Control and
+  the owner reviews and commits them; nothing is committed in the owner's branch. ``[apply] mode = "commit"`` or
+  ``apply --commit`` keeps the old merge commit;
 - ``unapply``: undoes the last apply of a task. While that apply is still the newest commit it is removed with
   ``git reset --keep`` (which refuses to touch local changes); after newer commits it is reverted with a new
   commit (``git revert``), so no later work is lost.
@@ -19,6 +23,7 @@ M5 Batch 8 adds, with the same rules (owner only, ``--yes``, clean folder, never
 
 from __future__ import annotations
 
+import secrets
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,8 +45,22 @@ class Applied:
     commit: str
     files: list[str] = field(default_factory=list)
     partial: bool = False
+    uncommitted: bool = False
 
     def summary(self) -> str:
+        if self.uncommitted:
+            lines = [
+                f"applied {self.task_id}: {len(self.files)} file(s) from {self.branch} are now uncommitted changes "
+                f"in your folder (on {self.into}); nothing was committed:",
+                *[f"  {f}" for f in self.files[:50]],
+            ]
+            if len(self.files) > 50:
+                lines.append(f"  ... and {len(self.files) - 50} more")
+            lines.append(
+                "Review them in Source Control and commit them yourself. "
+                f"To take them back out: agentforge unapply {self.task_id} --yes"
+            )
+            return "\n".join(lines)
         how = "applied the chosen files of" if self.partial else "merged"
         lines = [
             f"applied {self.task_id}: {how} {self.branch} into {self.into} ({self.commit[:10]})",
@@ -57,7 +76,22 @@ class Applied:
         return "\n".join(lines)
 
 
-def apply_task(root: Path, ledger, task_id: str, actor: str, files: list[str] | None = None) -> Applied:
+def apply_mode(config) -> str:
+    mode = str((config.table("apply") if hasattr(config, "table") else {}).get("mode", "uncommitted"))
+    if mode not in ("uncommitted", "commit"):
+        raise ApplyError('[apply] mode must be "uncommitted" or "commit"')
+    return mode
+
+
+def apply_task(
+    root: Path,
+    ledger,
+    task_id: str,
+    actor: str,
+    files: list[str] | None = None,
+    mode: str = "commit",
+    state_dir: Path | None = None,
+) -> Applied:
     if actor != "owner":
         raise ApplyError("only the owner can apply a task (re-run with --yes)")
     row = ledger.task(task_id)
@@ -79,6 +113,8 @@ def apply_task(root: Path, ledger, task_id: str, actor: str, files: list[str] | 
         raise ApplyError("the main folder is on a detached HEAD: check out a branch first")
     if into == branch:
         raise ApplyError(f"the main folder already has {branch} checked out")
+    if mode == "uncommitted":
+        return _apply_uncommitted(root, ledger, task_id, actor, branch, into, files, state_dir)
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         raise ApplyError("the main folder has uncommitted changes: commit or stash them first, then apply")
     before = git(root, "rev-parse", "HEAD")
@@ -164,6 +200,78 @@ def _apply_files(root, ledger, task_id, actor, branch, into, before, files) -> A
     return Applied(task_id, branch, into, commit, wanted, partial=True)
 
 
+def _patch(root: Path, branch: str, files: list[str] | None) -> bytes:
+    base = git(root, "merge-base", "HEAD", branch)
+    proc = subprocess.run(
+        ["git", "diff", "--binary", "--no-renames", base, branch, "--", *(files or [])],
+        cwd=root,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        raise ApplyError(f"could not read the changes of {branch}: {proc.stderr.decode(errors='replace').strip()}")
+    return proc.stdout
+
+
+def _git_apply(root: Path, patch: bytes, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "apply", "--binary", *extra, "-"], cwd=root, input=patch, capture_output=True)
+
+
+def _apply_uncommitted(root, ledger, task_id, actor, branch, into, files, state_dir) -> Applied:
+    """Write the task's changes into the folder without committing: modified files show as changed, new files as
+    untracked, in Source Control. All or nothing: `git apply --check` first, so a conflict changes nothing."""
+    import hashlib
+
+    if files:
+        wanted = list(dict.fromkeys(f.replace("\\", "/").strip() for f in files if f.strip()))
+        changed = {c["path"] for c in changes(root, ledger, task_id)}
+        unknown = [f for f in wanted if f not in changed]
+        if unknown:
+            raise ApplyError(f"not changed by task {task_id}: {', '.join(unknown)}")
+    else:
+        wanted = None
+    patch = _patch(root, branch, wanted)
+    if not patch:
+        raise ApplyError(f"{branch} changes nothing relative to your branch")
+    check = _git_apply(root, patch, "--check")
+    if check.returncode != 0:
+        raise ApplyError(
+            "the changes do not apply cleanly to your folder (you may have edited the same files); nothing was "
+            f"changed. ({check.stderr.decode(errors='replace').strip()[:400]})"
+        )
+    done = _git_apply(root, patch)
+    if done.returncode != 0:
+        raise ApplyError(f"git apply failed: {done.stderr.decode(errors='replace').strip()[:400]}")
+    names = [
+        line.split("\t")[-1]
+        for line in subprocess.run(["git", "apply", "--numstat", "-"], cwd=root, input=patch, capture_output=True)
+        .stdout.decode("utf-8", errors="replace")
+        .splitlines()
+        if line.strip()
+    ]
+    digest = hashlib.sha256(patch).hexdigest()
+    apply_id = secrets.token_hex(6)
+    saved = None
+    if state_dir is not None:
+        d = Path(state_dir) / "applied"
+        d.mkdir(parents=True, exist_ok=True)
+        saved = d / f"{task_id}-{apply_id}.patch"
+        saved.write_bytes(patch)
+    ledger.event(
+        task_id,
+        "task.applied",
+        branch=branch,
+        into=into,
+        mode="uncommitted",
+        apply_id=apply_id,
+        patch=str(saved) if saved else None,
+        sha256=digest,
+        files=names,
+        actor=actor,
+    )
+    return Applied(task_id, branch, into, "", names, partial=bool(files), uncommitted=True)
+
+
 @dataclass
 class Unapplied:
     task_id: str
@@ -172,7 +280,11 @@ class Unapplied:
     new_head: str
 
     def summary(self) -> str:
-        what = "removed the apply commit" if self.how == "reset" else "reverted it with a new commit"
+        what = {
+            "reset": "removed the apply commit",
+            "revert": "reverted it with a new commit",
+            "reverse-patch": "took the uncommitted changes back out",
+        }[self.how]
         return (
             f"unapplied {self.task_id}: {what} ({self.commit[:10]}); HEAD is now {self.new_head[:10]}. "
             "Nothing was pushed."
@@ -191,11 +303,17 @@ def unapply_task(root: Path, ledger, task_id: str, actor: str) -> Unapplied:
         "SELECT type, data FROM events WHERE task_id=? AND type IN ('task.applied','task.unapplied') ORDER BY id",
         (task_id,),
     ).fetchall()
-    undone = {json.loads(d).get("commit") for t, d in rows if t == "task.unapplied"}
-    applied = [json.loads(d) for t, d in rows if t == "task.applied" and json.loads(d).get("commit") not in undone]
+
+    def key(d: dict):
+        return d.get("commit") or d.get("apply_id")
+
+    undone = {key(json.loads(d)) for t, d in rows if t == "task.unapplied"}
+    applied = [json.loads(d) for t, d in rows if t == "task.applied" and key(json.loads(d)) not in undone]
     if not applied:
         raise ApplyError(f"task {task_id} has no apply to undo")
     ev = applied[-1]
+    if ev.get("mode") == "uncommitted":
+        return _unapply_uncommitted(root, ledger, task_id, actor, ev)
     commit = ev["commit"]
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         raise ApplyError("the main folder has uncommitted changes: commit or stash them first, then undo")
@@ -229,3 +347,23 @@ def _is_ancestor(root: Path, branch: str) -> bool:
         ).returncode
         == 0
     )
+
+
+def _unapply_uncommitted(root: Path, ledger, task_id: str, actor: str, ev: dict) -> Unapplied:
+    """Take uncommitted applied changes back out (reverse patch). Refused when the files changed since."""
+    path = ev.get("patch")
+    if not path or not Path(path).exists():
+        raise ApplyError("the saved patch of that apply is gone; undo it in Source Control (Discard Changes)")
+    patch = Path(path).read_bytes()
+    check = _git_apply(root, patch, "-R", "--check")
+    if check.returncode != 0:
+        raise ApplyError(
+            "those files changed since the apply (edited or committed); nothing was changed. Undo it in Source "
+            "Control instead."
+        )
+    done = _git_apply(root, patch, "-R")
+    if done.returncode != 0:
+        raise ApplyError(f"git apply -R failed: {done.stderr.decode(errors='replace').strip()[:400]}")
+    head = git(root, "rev-parse", "HEAD")
+    ledger.event(task_id, "task.unapplied", apply_id=ev.get("apply_id"), how="reverse-patch", head=head, actor=actor)
+    return Unapplied(task_id, ev.get("apply_id", ""), "reverse-patch", head)

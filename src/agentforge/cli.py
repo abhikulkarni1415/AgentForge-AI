@@ -239,16 +239,21 @@ def _print_outcome(led, out) -> None:
 
 
 def cmd_apply(args) -> int:
-    from .apply import ApplyError, apply_task
+    from .apply import ApplyError, apply_mode, apply_task
 
     root = _root(args)
     _guard(root)
     if not args.yes:
-        print("applying merges the task branch into your checked-out branch: re-run with --yes", file=sys.stderr)
+        print(
+            "applying writes the task's changes into your folder (uncommitted; --commit makes a merge commit): "
+            "re-run with --yes",
+            file=sys.stderr,
+        )
         return 2
     cfg, led = _open(root)
     try:
-        done = apply_task(root, led, args.task_id, "owner", files=args.files)
+        mode = "commit" if args.commit else apply_mode(cfg)
+        done = apply_task(root, led, args.task_id, "owner", files=args.files, mode=mode, state_dir=root / STATE_DIR)
     except ApplyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -918,12 +923,23 @@ def main(argv=None) -> int:
     s.add_argument("task_id", nargs="?")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
-    ap = sub.add_parser("apply", help="owner: merge a verified task's branch into the checked-out branch (no push)")
+    ap = sub.add_parser(
+        "apply",
+        help="owner: bring a verified task's changes into your folder as uncommitted changes (no commit, no push)",
+    )
     ap.add_argument("task_id")
-    ap.add_argument("--yes", action="store_true", help="confirm the merge")
-    ap.add_argument("--files", nargs="+", help="accept only these files (one commit, all or nothing)")
+    ap.add_argument("--yes", action="store_true", help="confirm")
+    ap.add_argument("--files", nargs="+", help="accept only these files (all or nothing)")
+    ap.add_argument(
+        "--commit",
+        action="store_true",
+        help='merge commit instead (old behaviour; or [apply] mode="commit")',
+    )
     ap.set_defaults(fn=cmd_apply)
-    ua = sub.add_parser("unapply", help="owner: undo the last apply of a task (reset if newest, else revert)")
+    ua = sub.add_parser(
+        "unapply",
+        help="owner: undo the last apply of a task (uncommitted: reverse patch; commit: reset if newest, else revert)",
+    )
     ua.add_argument("task_id")
     ua.add_argument("--yes", action="store_true", help="confirm")
     ua.set_defaults(fn=cmd_unapply)

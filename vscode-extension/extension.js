@@ -294,28 +294,101 @@ async function setupMcp() {
   await cli(pick.id === "write" ? ["mcp", "config", "--write"] : ["mcp", "config"], { show: true });
 }
 
-// Apply a verified task: merge its branch into the branch checked out in this folder. The owner confirms in a
-// modal dialog; only then is --yes passed. Nothing is pushed.
+// Apply a verified task: its changes are written into this folder as UNCOMMITTED changes, so they show in Source
+// Control and the owner reviews and commits them. Nothing is committed and nothing is pushed (unless the project
+// sets [apply] mode = "commit"). The owner confirms in a modal dialog; only then is --yes passed.
 async function applyTask(t, auto = false) {
   const id = typeof t === "string" ? t : t && t.id;
   if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
   // Auto mode in the chat panel is the owner's standing consent, so it skips the dialog. Everything else asks.
   const ok = auto === true ? "Apply" : await vscode.window.showWarningMessage(
-    `Apply task "${id}"? Its branch agentforge/${id} is merged into the branch checked out in this folder. ` +
-      "Nothing is pushed. To undo: git reset --merge ORIG_HEAD",
+    `Apply task "${id}"? Its changes are written into this folder as uncommitted changes. You review them in ` +
+      "Source Control and commit them yourself. Nothing is committed or pushed.",
     { modal: true },
     "Apply",
   );
   if (ok !== "Apply") return;
   const res = await cli(["apply", id, "--yes"], { show: true });
-  if (res.code === 0) {
-    const undo = await vscode.window.showInformationMessage(`Applied ${id}. The changes are in your folder now.`, "Undo");
-    if (undo === "Undo") await unapplyTask(id);
-  } else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
+  if (res.code === 0) afterApply(id, `Applied ${id}: the changes are in Source Control, not committed.`);
+  else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
   tree.refresh();
 }
 
-// Per-file accept: pick some of the task's changed files; they come in as one commit (all or nothing).
+// After an apply: show Source Control, where the uncommitted changes are, and offer Undo.
+async function afterApply(id, text) {
+  vscode.commands.executeCommand("workbench.view.scm");
+  const undo = await vscode.window.showInformationMessage(text, "Undo");
+  if (undo === "Undo") await unapplyTask(id);
+}
+
+// A file at a git revision, for the diff editor ("agentforge-git:" documents). Empty when it does not exist there.
+function gitShow(ref, file) {
+  return new Promise((resolve) => {
+    const r = root();
+    if (!r || !ref || !file) return resolve("");
+    cp.execFile("git", ["show", `${ref}:${file}`], { cwd: r, maxBuffer: 64 * 1024 * 1024 }, (err, out) =>
+      resolve(err ? "" : out),
+    );
+  });
+}
+
+function gitRef(args) {
+  return new Promise((resolve) => {
+    const r = root();
+    if (!r) return resolve("");
+    cp.execFile("git", args, { cwd: r }, (err, out) => resolve(err ? "" : String(out).trim()));
+  });
+}
+
+function gitUri(ref, file, side) {
+  return vscode.Uri.from({ scheme: "agentforge-git", path: `/${side}/${file}`, query: lib.gitQuery(ref, file) });
+}
+
+// Open VS Code's diff editor for one file of a task: left = your branch where the task started, right = the task.
+async function openDiff(id, file) {
+  if (!id || !file) return;
+  const branch = `agentforge/${id}`;
+  const base = (await gitRef(["merge-base", "HEAD", branch])) || "HEAD";
+  const left = gitUri(base, file, "before");
+  const right = gitUri(branch, file, id);
+  await vscode.commands.executeCommand("vscode.diff", left, right, `${file} (yours ↔ ${id})`, { preview: true });
+}
+
+// Claude-Code-like review: every changed file of a task with its diff, then Accept all / Accept chosen / Reject.
+// Accepting writes uncommitted changes into the folder; the owner commits them in Source Control.
+async function reviewChanges(t) {
+  const id = typeof t === "string" ? t : t && t.id;
+  if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
+  const res = await cli(["changes", id, "--json"]);
+  let rows;
+  try {
+    rows = JSON.parse(res.out);
+  } catch {
+    return vscode.window.showErrorMessage(`Could not list the changes of ${id}: ${res.out.trim().split("\n").pop()}`);
+  }
+  if (!rows.length) return vscode.window.showInformationMessage(`${id} changes no files relative to your branch.`);
+  if (rows.length <= 5) for (const r of rows) if (r.added !== null && r.added !== undefined) await openDiff(id, r.path);
+  for (;;) {
+    const pick = await vscode.window.showQuickPick(lib.reviewItems(id, rows), {
+      placeHolder: `Review ${id}: pick a file to see its diff, or accept / reject`,
+      ignoreFocusOut: true,
+    });
+    if (!pick || pick.action === "reject") return;
+    if (pick.action === "diff") {
+      if (pick.binary) vscode.window.showInformationMessage(`${pick.path} is a binary file: no text diff.`);
+      else await openDiff(id, pick.path);
+      continue;
+    }
+    if (pick.action === "some") return applyFiles(id);
+    const done = await cli(["apply", id, "--yes"], { show: true });
+    if (done.code === 0) await afterApply(id, `Accepted ${rows.length} file(s) of ${id}: they are in Source Control, not committed.`);
+    else vscode.window.showErrorMessage(`Could not apply ${id}: ${done.out.trim().split("\n").pop()}`);
+    tree.refresh();
+    return;
+  }
+}
+
+// Per-file accept: pick some of the task's changed files; they come in as uncommitted changes (all or nothing).
 async function applyFiles(t) {
   const id = typeof t === "string" ? t : t && t.id;
   if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
@@ -329,15 +402,14 @@ async function applyFiles(t) {
   if (!rows.length) return vscode.window.showInformationMessage(`${id} changes no files relative to your branch.`);
   const picks = await vscode.window.showQuickPick(lib.changeItems(rows), {
     canPickMany: true,
-    placeHolder: `Accept which files of ${id}? (one commit in your branch, nothing pushed)`,
+    placeHolder: `Accept which files of ${id}? (uncommitted changes in your folder, nothing committed)`,
   });
   if (!picks || !picks.length) return;
   const files = picks.map((p) => p.path);
   const applied = await cli(["apply", id, "--yes", "--files", ...files], { show: true });
-  if (applied.code === 0) {
-    const undo = await vscode.window.showInformationMessage(`Accepted ${files.length} file(s) of ${id}.`, "Undo");
-    if (undo === "Undo") await unapplyTask(id);
-  } else vscode.window.showErrorMessage(`Could not accept the files: ${applied.out.trim().split("\n").pop()}`);
+  if (applied.code === 0)
+    await afterApply(id, `Accepted ${files.length} file(s) of ${id}: they are in Source Control, not committed.`);
+  else vscode.window.showErrorMessage(`Could not accept the files: ${applied.out.trim().split("\n").pop()}`);
   tree.refresh();
 }
 
@@ -345,8 +417,8 @@ async function unapplyTask(t) {
   const id = typeof t === "string" ? t : t && t.id;
   if (!id) return vscode.window.showWarningMessage("Pick a task in the task list.");
   const ok = await vscode.window.showWarningMessage(
-    `Undo the last apply of "${id}"? If it is your newest commit it is removed; otherwise a revert commit is ` +
-      "added. Nothing is pushed.",
+    `Undo the last apply of "${id}"? Uncommitted changes it wrote are taken back out (refused if you edited ` +
+      "those files since). An older committed apply is removed if newest, else reverted. Nothing is pushed.",
     { modal: true },
     "Undo apply",
   );
@@ -469,6 +541,16 @@ function activate(context) {
   reg("agentforge.applyTask", applyTask);
   reg("agentforge.applyFiles", applyFiles);
   reg("agentforge.unapplyTask", unapplyTask);
+  reg("agentforge.reviewChanges", reviewChanges);
+  reg("agentforge.openDiff", openDiff);
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider("agentforge-git", {
+      provideTextDocumentContent: (uri) => {
+        const q = lib.parseGitQuery(uri.query);
+        return gitShow(q.ref, q.path);
+      },
+    }),
+  );
   reg("agentforge.nexora", (id) => nexora(typeof id === "string" ? id : undefined));
   reg("agentforge.nexoraRecommend", () => nexora("rec-routing"));
   reg("agentforge.nexoraLearning", () => nexora("learn-status"));

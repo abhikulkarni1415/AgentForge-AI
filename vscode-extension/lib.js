@@ -68,12 +68,54 @@ function describe(task) {
   return `${task.status} · in ${fmtTokens(task.input_tokens)} / out ${fmtTokens(task.output_tokens)}`;
 }
 
-// Buttons under a verified task in the chat.
+// Buttons under a verified task in the chat. Applying writes uncommitted changes (Source Control); the owner commits.
 function verifiedActions(taskId) {
   return [
+    { label: "Review changes", message: { type: "reviewChanges", id: taskId } },
     { label: "Apply to my folder", message: { type: "applyTask", id: taskId } },
     { label: "Choose files…", message: { type: "applyFiles", id: taskId } },
   ];
+}
+
+// Rows of the changed-files card in the chat, from `agentforge changes --json`.
+function fileRows(rows) {
+  return (rows || []).map((r) => ({
+    path: String(r.path),
+    added: r.added === null || r.added === undefined ? null : Number(r.added),
+    deleted: r.deleted === null || r.deleted === undefined ? null : Number(r.deleted),
+  }));
+}
+
+// The review picker: actions first, then one row per file (picking a file opens its diff).
+function reviewItems(id, rows) {
+  const n = rows.length;
+  return [
+    { label: "$(check-all) Accept all", description: `${n} file(s) as uncommitted changes, nothing committed`, action: "all" },
+    { label: "$(checklist) Accept chosen files…", description: "pick files, the rest stay out", action: "some" },
+    { label: "$(close) Reject", description: `leave your folder as it is (branch agentforge/${id} is kept)`, action: "reject" },
+    { label: "", kind: -1 },
+    ...rows.map((r) => ({
+      label: `$(diff) ${r.path}`,
+      description: r.added === null || r.added === undefined ? "binary" : `+${r.added} -${r.deleted}`,
+      action: "diff",
+      path: r.path,
+      binary: r.added === null || r.added === undefined,
+    })),
+  ];
+}
+
+// Query of an "agentforge-git:" document: a file at a git revision (empty when the file does not exist there).
+function gitQuery(ref, file) {
+  return `ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(file)}`;
+}
+
+function parseGitQuery(q) {
+  const out = {};
+  for (const part of String(q || "").split("&")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i)] = decodeURIComponent(part.slice(i + 1));
+  }
+  return out;
 }
 
 // Quick-pick rows for per-file accept, from `agentforge changes --json`.
@@ -131,8 +173,7 @@ module.exports = {
   fmtTokens,
   isMultiRepoTask,
   projectState,
-  pythonCommand,
-};
+  pythonCommand, fileRows, reviewItems, gitQuery, parseGitQuery };
 
 // ---------------------------------------------------------------- chat panel helpers
 // Forge-themed status words shown while a provider is working.

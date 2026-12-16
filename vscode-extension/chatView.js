@@ -115,6 +115,10 @@ class ChatViewProvider {
           return vscode.commands.executeCommand("agentforge.applyFiles", msg.id);
         case "unapplyTask":
           return vscode.commands.executeCommand("agentforge.unapplyTask", msg.id);
+        case "reviewChanges":
+          return vscode.commands.executeCommand("agentforge.reviewChanges", msg.id);
+        case "openDiff":
+          return vscode.commands.executeCommand("agentforge.openDiff", msg.id, msg.path);
         case "pickImage": {
           const picked = await vscode.window.showOpenDialog({
             canSelectMany: true,

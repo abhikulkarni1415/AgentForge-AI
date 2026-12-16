@@ -58,7 +58,7 @@ function mockVscode(rootDir, settings) {
   let provider;
   class EventEmitter { constructor() { this.event = () => {}; } fire() {} }
   const mock = {
-    registered, status, lines, get provider() { return provider; },
+    registered, status, lines, contentProviders: {}, get provider() { return provider; },
     api: {
       EventEmitter,
       TreeItem: class { constructor(label, state) { this.label = label; this.state = state; } },
@@ -74,6 +74,7 @@ function mockVscode(rootDir, settings) {
         getConfiguration: () => ({ get: (k) => settings[k] }),
         onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
         createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, dispose() {} }),
+        registerTextDocumentContentProvider: (scheme, p) => { mock.contentProviders[scheme] = p; return { dispose() {} }; },
       },
       window: {
         createOutputChannel: () => ({ show() {}, append: (s) => lines.push(s), appendLine: (s) => lines.push(s + "\n"), dispose() {} }),
@@ -125,6 +126,28 @@ test("activate registers every contributed command and shows the off state", () 
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
   for (const c of pkg.contributes.commands) assert.ok(mock.registered.has(c.command), c.command);
   assert.match(mock.status.text, /AgentForge: off/);
+  // The diff view reads files at a git revision through its own read-only document scheme.
+  assert.ok(mock.registered.has("agentforge.openDiff"));
+  assert.ok(mock.contentProviders["agentforge-git"]);
+  ext.deactivate();
+});
+
+test("agentforge-git documents show a file at a revision, empty when it does not exist there", async () => {
+  const { execFileSync } = require("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  const g = (...a) => execFileSync("git", a, { cwd: dir });
+  g("init", "-q");
+  g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+  g("add", "a.txt");
+  g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "a");
+  const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  const p = mock.contentProviders["agentforge-git"];
+  const lib = require("../lib");
+  assert.strictEqual(await p.provideTextDocumentContent({ query: lib.gitQuery("HEAD", "a.txt") }), "hello\n");
+  assert.strictEqual(await p.provideTextDocumentContent({ query: lib.gitQuery("HEAD~1", "a.txt") }), "");
   ext.deactivate();
 });
 
