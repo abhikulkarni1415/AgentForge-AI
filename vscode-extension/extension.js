@@ -302,16 +302,16 @@ async function applyTask(t, auto = false) {
   if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
   // Auto mode in the chat panel is the owner's standing consent, so it skips the dialog. Everything else asks.
   const ok = auto === true ? "Apply" : await vscode.window.showWarningMessage(
-    `Apply task "${id}"? Its changes are written into this folder as uncommitted changes. You review them in ` +
-      "Source Control and commit them yourself. Nothing is committed or pushed.",
+    `Apply task "${id}" using this project's apply settings?`,
     { modal: true },
     "Apply",
   );
   if (ok !== "Apply") return;
-  const res = await cli(["apply", id, "--yes"], { show: true });
-  if (res.code === 0) afterApply(id, `Applied ${id}: the changes are in Source Control, not committed.`);
-  else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
+  const res = await cli(["apply", id, "--yes", ...(auto ? ["--uncommitted"] : [])], { show: !auto });
+  if (!auto && res.code === 0) afterApply(id, res.out.trim().split("\n")[0] || `Applied ${id}.`);
+  else if (!auto) vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
   tree.refresh();
+  return res;
 }
 
 // After an apply: show Source Control, where the uncommitted changes are, and offer Undo.

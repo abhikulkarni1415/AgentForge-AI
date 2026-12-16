@@ -303,8 +303,12 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = pr
       out += s;
       if (onData) onData(s);
     };
-    proc.stdout.on("data", feed);
-    proc.stderr.on("data", feed);
+    for (const stream of [proc.stdout, proc.stderr]) {
+      if (stream.setEncoding) stream.setEncoding("utf8");
+      stream.on("data", feed);
+    }
+    // A child can exit before it finishes reading stdin. Its exit status and stderr report the failure.
+    if (proc.stdin.on) proc.stdin.on("error", () => {});
     proc.on("error", (err) => resolve({ code: 1, out: `Could not start ${command}: ${err.message}` }));
     proc.on("close", (code) => resolve({ code: killed || code === null ? 130 : code, out }));
     if (input !== undefined) proc.stdin.end(input);
@@ -316,7 +320,9 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = pr
     killed = true;
     if (platform === "win32" && proc.pid) {
       try {
-        spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        const terminate = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        terminate.on("error", () => proc.kill());
+        terminate.on("close", (code) => { if (code !== 0) proc.kill(); });
         return;
       } catch {
         /* fall through */
@@ -496,7 +502,7 @@ Object.assign(module.exports, { NO_TEST_CHECK });
 // Auto mode: does this message ask for a change (a Task) rather than an answer (read-only)? Plain-word check on
 // the request; questions ("what", "why", "how", "?") stay read-only even when they mention a change verb.
 const CHANGE_WORDS =
-  /\b(create|write|add|fix|change|update|edit|implement|refactor|remove|delete|rename|make|generate|build|move|replace|convert|insert|append|banav\w*|kar\w*|tayar\w*|lih\w*|badal\w*)\b/i;
+  /\b(create|write|add|fix|change|update|edit|implement|refactor|remove|delete|rename|make|generate|build|move|replace|convert|insert|append|save|banav\w*|kar\w*|tayar\w*|lih\w*|badal\w*)\b/i;
 const QUESTION = /^\s*(what|why|how|where|which|who|when|is|are|does|do|can|could|should|explain|show|list|tell|kay|ka|kasa|kuthe)\b|\?\s*$/i;
 function wantsChange(text) {
   const t = String(text || "");
@@ -508,20 +514,52 @@ Object.assign(module.exports, { wantsChange });
 // Artifact fast path: a request to create ONE new file (txt, md, json, csv, html, xml, svg, yaml, mermaid, and
 // docx/xlsx/pptx/pdf with the optional office extra). Content inside a fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
 // Edits of existing files, code files and several files stay a Task.
-const ARTIFACT_FILE = /(?:^|[\s"'`(])((?:[\w.-]+[\\/])*[\w.-]+\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf))(?=$|[\s"'`),:;!?]|\.(?:\s|$))/gi;
+const ARTIFACT_EXTENSION = /\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf)$/i;
+const FILE_REFERENCE = /"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`|(?:^|[\s(])([^\s"'`(),:;!?]+\.[a-z0-9]+)(?=$|[\s),:;!?]|\.(?:\s|$))/giu;
+const SPACED_PATH = /(?:^|[\s(])[^\s"'`()]+[/\\][^\s"'`()]+[ \t]+[^\n"'`()]+\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf)\b/i;
 const CREATE_WORDS = /\b(create|write|make|generate|new|save|banav\w*|tayar\w*|lih\w*)\b/i;
 const EDIT_WORDS = /\b(fix|change|update|edit|refactor|remove|delete|rename|move|replace|insert|append|modify|badal\w*)\b/i;
 const CODE_FILE = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|toml|sql|css|sh|ps1)\b/i;
-function artifactRequest(text) {
-  const t = String(text || "");
-  const fence = t.match(/```[^\n`]*\n([\s\S]*?)\n?```/);
+function literalArtifact(text) {
+  const start = /^([`]{3,}|~{3,})[^`\r\n]*\r?\n/.exec(text.trimStart());
+  if (!start) return null;
+  const lines = text.trimStart().slice(start[0].length).split("\n");
+  while (lines.length && !lines.at(-1).trim()) lines.pop();
+  if (lines.pop()?.trimEnd() !== start[1] || lines.some((line) => line.trimEnd() === start[1])) return null;
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
+function artifactPrompt(t) {
+  const fence = /^(?:`{3,}|~{3,})[^`\r\n]*\r?$/m.exec(t);
   const head = fence ? t.slice(0, fence.index) : t;
   if (!wantsChange(head) || !CREATE_WORDS.test(head) || EDIT_WORDS.test(head) || CODE_FILE.test(head)) return null;
-  const files = [...new Set([...head.matchAll(ARTIFACT_FILE)].map((m) => m[1].replace(/\\/g, "/")))];
-  if (files.length !== 1) return null;
-  return { path: files[0], content: fence ? fence[1] + "\n" : null };
+  if (/\b(?:files|both)\b/i.test(head)) return null;
+  const references = [...head.matchAll(FILE_REFERENCE)].map((m) => m.slice(1).find(Boolean));
+  const files = [...new Set(references.filter((name) => /\.[a-z0-9]+$/i.test(name)).map((name) => name.replace(/\\/g, "/")))];
+  if (files.length > 1) return null;
+  const unquoted = head.replace(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g, "");
+  return { head, fence, files, spaced: SPACED_PATH.test(unquoted) };
 }
-Object.assign(module.exports, { artifactRequest });
+
+function artifactRequest(text) {
+  const t = String(text || "");
+  const prompt = artifactPrompt(t);
+  if (!prompt || prompt.spaced) return null;
+  const { head, fence, files } = prompt;
+  const path = files[0] || (/\b(?:create|write|make|generate)\s+(?:(?:a|one|new)\s+)*readme\b/i.test(head) ? "README.md" : "");
+  if (!ARTIFACT_EXTENSION.test(path)) return null;
+  return { path, content: fence ? literalArtifact(t.slice(fence.index)) : null };
+}
+
+function missingArtifactPath(text) {
+  const prompt = artifactPrompt(String(text || ""));
+  if (!prompt) return false;
+  if (prompt.spaced) return true;
+  if (prompt.files.length) return false;
+  return /\b(?:create|write|make|generate|save)\s+(?:(?:a|one|new|an?|the|markdown|text|html|json|csv)\s+)*file\b/i.test(prompt.head)
+    || /\b(?:create|write|make|generate|save)\s+(?:a|an|one|new)\b[^\n.?!]*\b(?:html|markdown|csv|svg)\b/i.test(prompt.head);
+}
+Object.assign(module.exports, { artifactRequest, literalArtifact, missingArtifactPath, ARTIFACT_EXTENSION });
 
 // A request that only touches documentation (Markdown, text, README, docs/) needs no project test run.
 function docsOnly(text) {

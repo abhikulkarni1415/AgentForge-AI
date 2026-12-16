@@ -252,7 +252,7 @@ def cmd_apply(args) -> int:
         return 2
     cfg, led = _open(root)
     try:
-        mode = "commit" if args.commit else apply_mode(cfg)
+        mode = args.apply_mode or apply_mode(cfg)
         done = apply_task(root, led, args.task_id, "owner", files=args.files, mode=mode, state_dir=root / STATE_DIR)
     except ApplyError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -591,6 +591,7 @@ def cmd_artifact(args) -> int:
     """Fast path for one new text-based file: `write` (user content, no provider call) or `generate` (one
     tool-less provider call). The file lands on its own task branch; `agentforge apply <id> --yes` merges it."""
     from . import artifact as A
+    from .workspace import GitError
 
     if args.action == "formats":
         levels = {ext: A.validation_level(fmt) for ext, fmt in A.FORMATS.items()}
@@ -633,7 +634,7 @@ def cmd_artifact(args) -> int:
             text = " ".join(args.text) if args.text and args.text != ["-"] else sys.stdin.read()
             res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider, replace=args.replace)
         out = res.as_dict()
-    except (A.ArtifactError, OSError, UnicodeDecodeError) as exc:
+    except (A.ArtifactError, GitError, OSError, UnicodeDecodeError) as exc:
         out = {"ok": False, "error": str(exc)}
     if out["ok"]:
         what = f"version {out['version']} of" if out.get("version", 1) > 1 else "created"
@@ -930,10 +931,20 @@ def main(argv=None) -> int:
     ap.add_argument("task_id")
     ap.add_argument("--yes", action="store_true", help="confirm")
     ap.add_argument("--files", nargs="+", help="accept only these files (all or nothing)")
-    ap.add_argument(
+    apply_modes = ap.add_mutually_exclusive_group()
+    apply_modes.add_argument(
         "--commit",
-        action="store_true",
+        dest="apply_mode",
+        action="store_const",
+        const="commit",
         help='merge commit instead (old behaviour; or [apply] mode="commit")',
+    )
+    apply_modes.add_argument(
+        "--uncommitted",
+        dest="apply_mode",
+        action="store_const",
+        const="uncommitted",
+        help="write uncommitted changes even if the project configures commit mode",
     )
     ap.set_defaults(fn=cmd_apply)
     ua = sub.add_parser(

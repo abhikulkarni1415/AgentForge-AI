@@ -29,11 +29,14 @@ icon in the left activity bar → Open AgentForge Chat.
     your folder as uncommitted changes: they appear in Source Control and you commit them yourself. Nothing is
     committed or pushed for you; **Undo apply** takes them back out. A conflict with your own edits leaves your folder
     unchanged. In a workspace, Task makes a plan first.
-  - **Auto · answer or change files** (the default): a question gets a read-only answer (like Ask). A request to change
-    something ("create docs/USAGE.md", "fix the login bug") runs as a Task and, once it is verified (tests and
-    independent review passed), is applied to your folder without another click. Choosing Auto is your standing
-    consent for writing the changes (uncommitted, into Source Control); nothing is committed or pushed, a failed or
-    unreviewed task is never applied, and **Undo apply** takes the changes back out. Questions start with what/why/how/… or end with "?".
+  - **Create file · one new file**: enter a repository-relative path such as `docs/usage.md` and describe what
+    the file should contain. To save your own content directly, paste a single fenced code block instead of a
+    description. After Git applies the file, use **Open file** or **Undo apply**. If applying fails, use
+    **Review changes** to inspect the saved result or **Retry apply** to try again.
+  - **Auto · answer or change files** (the default): questions use Ask. Requests for a single new Markdown,
+    HTML, CSV, or other supported file use Create file. Quote a path that contains spaces. Other change
+    requests use Task and apply after tests and independent review pass. Auto applies uncommitted changes
+    in Source Control and offers **Undo apply**.
 - **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
   Follow-up messages continue the same provider conversation.
 - **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and
@@ -162,13 +165,10 @@ panel. None of these commands calls a model provider, so they use no subscriptio
 
 ## Install (Windows)
 
-1. **Install AgentForge itself**, once:
+1. **Install AgentForge** from the same checkout you use to build the extension:
 
    ```
-   cd D:\AgentForge
-   git fetch origin
-   git checkout kernel-vscode-extension
-   pip install -e .
+   python -m pip install -e .
    python -m agentforge --version
    ```
 
@@ -178,10 +178,10 @@ panel. None of these commands calls a model provider, so they use no subscriptio
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.5.1.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.5.12.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.5.1.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.5.12.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
@@ -208,7 +208,8 @@ panel. None of these commands calls a model provider, so they use no subscriptio
 4. With `task.toml` open, run **AgentForge: Run Task File** (or right-click the file → Run Task File).
 5. Watch the progress in the output panel and the task list. When it finishes, the task shows
    `awaiting_approval` and the branch `agentforge/fix-login-bug`. Right-click → **Open Worktree in New Window**
-   to read the change, then merge the branch yourself.
+   to read the change, then merge the branch yourself. If the tests passed but the reviewer stopped or returned
+   an invalid verdict, **Resume Task** retries verification on the author’s existing changes.
 6. To switch off: click `AgentForge: on` → **Switch off**.
 
 ## Using it with several repositories (your 4-repo folder)
@@ -251,13 +252,13 @@ Details are in [docs/MCP.md](../docs/MCP.md).
 
 ## Troubleshooting
 
-- **Uninstall older versions first.** Extensions view → AgentForge Kernel → Uninstall, then install the new
-  `.vsix` and reload the window. The details page should say version 0.5.1.
+- **AgentForge panel still shows the old controls.** Install the 0.5.12 VSIX and reload the window. Confirm the
+  version on the AgentForge Kernel details page in Extensions.
 - **"command 'agentforge.chat.focus' not found":** the window still runs an older version, or the window was not
   reloaded. Reload the window. If it stays, update VS Code: the chat lives in the Secondary Side Bar, which needs a
   recent VS Code.
-- **"AgentForge ... is older than this extension needs":** the Python package is from an older branch. In your
-  AgentForge folder run `git fetch origin`, `git checkout kernel-vscode-extension`, `git pull`, `pip install -e .`
+- **AgentForge reports an older kernel or rejects `--uncommitted`.** In the checkout used to build this VSIX,
+  run `python -m pip install -e .` with the interpreter set in **AgentForge: Python Path**.
 
 - **"error_max_turns" / the chat turn limit was reached:** the question needed more tool turns than the chat
   limit. Click **Speed** on the provider card and pick **Thorough**, or ask a narrower question.

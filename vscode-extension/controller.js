@@ -18,6 +18,7 @@ class ChatController {
     this.state = saved && saved.sessions && saved.sessions.length ? saved : { sessions: [], current: null };
     if (!this.state.sessions.length) this._newSession();
     this.current = null; // running process
+    this.busy = null;
     this.providers = [];
     this.usage = null;
   }
@@ -48,7 +49,8 @@ class ChatController {
       messages: this.session().messages,
       providers: this.providers,
       usage: this.usage,
-      busy: Boolean(this.current),
+      busy: Boolean(this.busy),
+      operation: this.busy,
     };
   }
 
@@ -58,11 +60,11 @@ class ChatController {
 
   _add(message) {
     const s = this.session();
-    const m = { ts: this.host.now(), ...message };
+    const m = { ts: Math.max(this.host.now(), (s.messages.at(-1)?.ts ?? 0) + 1), ...message };
     s.messages.push(m);
     if (message.role === "user" && s.title === "New chat") s.title = lib.sessionTitle(message.text);
     this._save();
-    this.host.post({ type: "append", message: m });
+    this.host.post({ type: "append", message: m, title: s.title });
     return m;
   }
 
@@ -80,18 +82,22 @@ class ChatController {
           effort: msg.effort || "",
           images: Array.isArray(msg.images) ? msg.images.map(String) : [],
           web: msg.web === true,
+          filePath: msg.filePath || "",
         });
       case "stop":
         return this.stop();
       case "newSession":
+        if (this.busy) return;
         this._newSession();
         this._save();
         return this.push();
       case "switchSession":
+        if (this.busy) return;
         if (this.state.sessions.some((s) => s.id === msg.id)) this.state.current = msg.id;
         this._save();
         return this.push();
       case "deleteSession":
+        if (this.busy) return;
         this.state.sessions = this.state.sessions.filter((s) => s.id !== msg.id);
         if (!this.state.sessions.length) this._newSession();
         if (!this.state.sessions.some((s) => s.id === this.state.current)) this.state.current = this.state.sessions[0].id;
@@ -108,6 +114,15 @@ class ChatController {
         return this.refreshUsage();
       case "runPlan":
         return this.runFile(msg.path, true);
+      case "retryApply":
+        if (this.busy || this.host.projectState() !== "on" || !this.host.applyTask) return;
+        try {
+          await this._autoApply(msg.id, msg.path);
+        } finally {
+          this._end();
+          this.host.post({ type: "refreshTasks" });
+        }
+        return;
       default:
         return undefined;
     }
@@ -153,11 +168,22 @@ class ChatController {
 
   // ---------------------------------------------------------------- sending
   async send(text, provider, mode, test, picks = {}) {
-    text = String(text || "").trim();
-    if (!text || this.current) return;
+    const raw = String(text || "");
+    text = raw.trim();
+    if (!text || this.busy) return;
     if (this.host.projectState() === "off") {
       this._add({ role: "system", text: "AgentForge is off for this folder. Switch it on with the status bar first." });
       return;
+    }
+    if (mode === "create") {
+      if (this.host.projectState() === "workspace") {
+        return this._add({ role: "error", text: "Open the target repository as a folder to create a file there." });
+      }
+      const path = String(picks.filePath || "").trim().replace(/\\/g, "/");
+      if (!lib.ARTIFACT_EXTENSION.test(path)) {
+        return this._add({ role: "error", text: "Enter a project-relative path with a supported extension, such as `docs/guide.md`." });
+      }
+      return this.artifact(text, { path, content: lib.literalArtifact(raw) }, provider, "create");
     }
     const slash = lib.parseSlash(text);
     if (slash) return this.slash(slash, provider, test);
@@ -166,11 +192,19 @@ class ChatController {
     if (mode === "auto") {
       // Questions get a read-only answer. A request to change something runs as a Task in a worktree and, once
       // verified (tests and independent review), is applied to the folder without another click. Choosing Auto
-      // is the owner's standing consent for that merge; nothing is ever pushed.
-      if (!lib.wantsChange(text)) return this.ask(text, provider, picks);
+      // is the owner's standing consent for an uncommitted apply; nothing is ever pushed.
+      const art = this.host.fileExists ? lib.artifactRequest(raw) : null;
+      if (!art && !lib.wantsChange(text)) return this.ask(text, provider, picks);
       if (this.host.projectState() === "workspace") return this.plan(text);
-      const art = this.host.fileExists ? lib.artifactRequest(text) : null;
       if (art && !this.host.fileExists(art.path)) return this.artifact(text, art, provider);
+      if (!art && lib.missingArtifactPath(text)) {
+        this._add({ role: "user", text, mode: "auto" });
+        return this._add({
+          role: "system",
+          text: "Give the new file a project-relative path, such as `docs/guide.md`.",
+          actions: [{ label: "Create file", message: { type: "createFileDraft", text } }],
+        });
+      }
       this._add({ role: "system", text: "Auto: this asks for a change, so it runs as a Task and is applied when verified." });
       return this.task(text, test, true);
     }
@@ -184,6 +218,7 @@ class ChatController {
         role: "system",
         text:
           "**Ask** sends a read-only message (the agent can read the project but not change it).\n" +
+          "**Create file** writes one new file at the path you enter. Paste its contents in a fenced block or describe what it should contain.\n" +
           "**Plan** turns a request into a plan across repositories. **Task** changes code in an isolated " +
           "worktree with tests and an independent review; nothing is merged.\n\n" +
           lines.join("\n"),
@@ -213,12 +248,14 @@ class ChatController {
     return this.ask(rest, provider);
   }
 
-  _begin(label) {
-    this.host.post({ type: "busy", on: true, label, since: this.host.now() });
+  _begin(label, stoppable = true) {
+    this.busy = { label, since: this.busy?.since ?? this.host.now(), stoppable };
+    this.host.post({ type: "busy", on: true, ...this.busy });
   }
 
   _end() {
     this.current = null;
+    this.busy = null;
     this.host.post({ type: "busy", on: false });
   }
 
@@ -323,6 +360,8 @@ class ChatController {
     this.current = this.host.run(["workspace", "ask", text]);
     const res = await this.current.done;
     this._end();
+    if (res.code === 130) return this._add({ role: "system", text: "Stopped." });
+    if (res.code !== 0) return this._add({ role: "error", text: res.out.trim() || "Planning failed." });
     const path = lib.parsePlanPath(res.out);
     if (!path) return this._add({ role: "error", text: res.out.trim() || "Planning failed." });
     const plan = res.out.slice(res.out.indexOf(path) + path.length).split("Nothing has run yet")[0].trim();
@@ -376,39 +415,45 @@ class ChatController {
 
   // Auto mode, one new txt/md/json/csv/html file: no author session, no project tests, no review loop. The file is
   // validated and committed on its own branch, then applied like a verified Task (nothing is pushed).
-  async artifact(text, art, provider) {
-    if (this.current) return;
-    this._add({ role: "user", text, mode: "auto" });
+  async artifact(text, art, provider, mode = "auto") {
+    if (this.busy) return;
+    this._add({ role: "user", text, mode });
     const write = art.content !== null;
     this._add({
       role: "system",
       text: write
-        ? `Auto: creating \`${art.path}\` from the content you gave (no AI call).`
-        : `Auto: creating \`${art.path}\` with one AI call (fast path, no task loop).`,
+        ? `Creating \`${art.path}\` from the content you supplied.`
+        : `Generating content for \`${art.path}\`.`,
     });
     // Office files are built from a JSON spec: fenced content for them is the spec, not the file.
     const office = /\.(docx|xlsx|pptx|pdf)$/i.test(art.path);
+    const cliPath = art.path.startsWith("-") ? "./" + art.path : art.path;
     const args = write
-      ? ["artifact", office ? "build" : "write", art.path, "--from", "-", "--objective", text.slice(0, 500), "--json"]
-      : ["artifact", "generate", art.path, "-", "--provider", provider || "auto", "--json"];
+      ? ["artifact", office ? "build" : "write", cliPath, "--from", "-", "--objective", `Create ${art.path}`, "--json"]
+      : ["artifact", "generate", cliPath, "-", "--provider", provider || "auto", "--json"];
     this._begin(write ? "artifact" : "artifact (AI)");
-    this.current = this.host.run(args, { input: write ? art.content : text });
-    const res = await this.current.done;
-    this._end();
-    const data = lib.parseJson(res.out) || {};
-    if (res.code === 130) return this._add({ role: "system", text: "Stopped." });
-    if (!data.ok) {
-      this._add({ role: "error", text: `Could not create \`${art.path}\`: ${data.error || res.out.trim() || "unknown error"}` });
-      return this._save();
+    try {
+      this.current = this.host.run(args, { input: write ? art.content : text });
+      const res = await this.current.done;
+      this.current = null;
+      const data = lib.parseJson(res.out) || {};
+      if (res.code === 130) return this._add({ role: "system", text: "Stopped." });
+      if (res.code !== 0 || !data.ok || !data.task_id) {
+        return this._add({ role: "error", text: `Could not create \`${art.path}\`. ${data.error || res.out.trim() || "The kernel returned no artifact."}` });
+      }
+      const validation = data.validation === "basic" ? "basic format check" : "format checked";
+      this._add({
+        role: "system",
+        text: `Created \`${data.path}\` on branch \`${data.branch}\` (${data.format}, ${data.bytes} bytes, ${validation}).`,
+        ...(!this.host.applyTask ? { actions: lib.verifiedActions(data.task_id) } : {}),
+      });
+      if (this.host.applyTask) await this._autoApply(data.task_id, data.path);
+    } catch (err) {
+      this._add({ role: "error", text: `Could not create \`${art.path}\`. ${err.message || err}` });
+    } finally {
+      this._end();
+      this.host.post({ type: "refreshTasks" });
     }
-    const secs = data.timings && data.timings.total !== undefined ? ` in ${data.timings.total}s` : "";
-    this._add({
-      role: "system",
-      text: `Created \`${data.path}\` (${data.format}, ${data.bytes} bytes, checked)${secs} on branch \`${data.branch}\`.`,
-    });
-    this._save();
-    if (this.host.applyTask) await this._autoApply(data.task_id);
-    this.host.post({ type: "refreshTasks" });
     if (!write) await this.refreshUsage();
   }
 
@@ -426,30 +471,62 @@ class ChatController {
 
   // Auto mode: the changes are written into the folder as uncommitted changes. Nothing is committed: the owner
   // reviews them in Source Control and commits them.
-  async _autoApply(taskId) {
+  async _autoApply(taskId, path) {
+    this._begin("Applying changes", false);
+    let res;
+    try {
+      res = await this.host.applyTask(taskId, true);
+    } catch (err) {
+      res = { code: 1, out: err.message || String(err) };
+    }
+    const files = await this._files(taskId);
+    if (res?.code !== 0) {
+      this._add({
+        role: "error",
+        text: `Could not apply \`agentforge/${taskId}\`. ${res?.out?.trim() || "The editor returned no apply result."}\n\nThe changes are available on the task branch.`,
+        actions: [
+          { label: "Retry apply", message: { type: "retryApply", id: taskId, path } },
+          { label: "Review changes", message: { type: "reviewChanges", id: taskId } },
+        ],
+        ...files,
+      });
+      return;
+    }
+    const hook = res.out?.match(/^post_apply hook FAILED[^\r\n]*\r?\n[\s\S]*/m);
     this._add({
       role: "system",
-      text:
-        `Auto: writing the changes of \`agentforge/${taskId}\` into your folder as **uncommitted changes**. ` +
-        "Nothing is committed or pushed: review them in Source Control and commit them yourself.",
+      text: (path ? `Saved \`${path}\` in your project folder.` : "Applied the task to your project folder.") +
+        " The changes are uncommitted in Source Control." + (hook ? "\n\n" + hook[0].trim() : ""),
       actions: [
+        ...(path ? [{ label: "Open file", message: { type: "openGeneratedFile", path } }] : []),
         { label: "Review changes", message: { type: "reviewChanges", id: taskId } },
         { label: "Undo apply", message: { type: "unapplyTask", id: taskId } },
       ],
-      ...(await this._files(taskId)),
+      ...files,
+      applied: true,
     });
-    this._save();
-    await this.host.applyTask(taskId, true);
   }
 
   async runFile(path, multi, taskId, autoApply = false) {
-    if (this.current) return;
+    if (this.busy) return;
     const args = multi ? ["workspace", "run", path] : ["run", path];
     return this._runShown(args, multi ? "workspace run" : "task", taskId, autoApply);
   }
 
   async _runShown(args, label, taskId, autoApply = false) {
     this._begin(label);
+    try {
+      await this._runTaskOutput(args, label, taskId, autoApply);
+    } catch (err) {
+      this._add({ role: "error", text: err.message || String(err) });
+    } finally {
+      this._end();
+      this.host.post({ type: "refreshTasks" });
+    }
+    await this.refreshUsage();
+  }
+
+  async _runTaskOutput(args, label, taskId, autoApply) {
     const live = this._add({ role: "log", text: "" });
     this.current = this.host.run(args, {
       onData: (chunk) => {
@@ -458,9 +535,10 @@ class ChatController {
       },
     });
     const res = await this.current.done;
-    this._end();
+    this.current = null;
     live.text = res.out;
     this._save();
+    this.host.post({ type: "update", ts: live.ts, text: live.text });
     const ok = res.code === 0;
     if (res.code === 130 && taskId) {
       // The process tree is gone; record the stop so the task shows as cancelled, not as running forever.
@@ -484,8 +562,6 @@ class ChatController {
         ...(ok && taskId && !autoApply ? { actions: lib.verifiedActions(taskId), ...(await this._files(taskId)) } : {}),
       });
     if (ok && taskId && autoApply && this.host.applyTask) await this._autoApply(taskId);
-    this.host.post({ type: "refreshTasks" });
-    await this.refreshUsage();
   }
 
   stop() {

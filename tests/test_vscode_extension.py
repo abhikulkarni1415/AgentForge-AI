@@ -38,7 +38,7 @@ def test_extension_unit_tests_with_mock_vscode():
     proc = subprocess.run(
         ["node", "--test", "--test-reporter=tap", *tests], cwd=EXT, capture_output=True, text=True, env=env, timeout=120
     )
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "# fail 0" in proc.stdout and "# skipped 0" in proc.stdout
 
 

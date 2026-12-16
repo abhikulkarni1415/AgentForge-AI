@@ -20,11 +20,11 @@ select, input, textarea { background: var(--vscode-input-background); color: var
 .msg.assistant { background: transparent; }
 .msg.system { color: var(--vscode-descriptionForeground); font-style: italic; }
 .msg.error { border-left: 3px solid var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
-.msg.log pre { max-height: 260px; overflow: auto; font-size: 0.9em; }
+.msg.log pre { max-height: 260px; overflow: auto; font-size: 0.9em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg .meta { font-size: 0.85em; color: var(--vscode-descriptionForeground); margin-top: 4px; display: flex; gap: 8px; align-items: center; }
 .msg pre { background: var(--vscode-textCodeBlock-background); padding: 8px; border-radius: 4px; overflow: auto; }
 .msg code { font-family: var(--vscode-editor-font-family); }
-.msg .actions { display: flex; gap: 6px; margin-top: 6px; }
+.msg .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
 button.primary:hover { background: var(--vscode-button-hoverBackground); }
 button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: none; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
@@ -35,13 +35,13 @@ button.secondary { background: var(--vscode-button-secondaryBackground); color: 
 .composer { border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 8px; margin: 6px 8px; background: var(--vscode-input-background); }
 .composer:focus-within { border-color: var(--vscode-focusBorder); }
 .composer textarea { width: 100%; border: none; background: transparent; resize: none; min-height: 52px; max-height: 200px; padding: 8px 10px; outline: none; }
-.composer .test { display: none; padding: 0 8px 6px; }
-.composer .test.on { display: block; }
-.composer .test input { width: 100%; }
-.composer .row { display: flex; gap: 4px; padding: 4px 6px; align-items: center; }
-.composer .row select { border: none; background: transparent; color: var(--vscode-descriptionForeground); max-width: 40%; }
+.composer .file-path:not([hidden]) { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 2px; }
+.composer .row { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px; align-items: center; }
+.composer .row select { min-width: 0; border: none; background: transparent; color: var(--vscode-descriptionForeground); max-width: 45%; }
+.composer.writing-file :is(#attach, #model, #effort, #web-label, #image, #images) { display: none; }
 .composer .row .spacer { flex: 1; }
-#send { border-radius: 50%; width: 26px; height: 26px; padding: 0; }
+#send { flex: 0 0 30px; border-radius: 50%; width: 30px; height: 30px; padding: 0; }
+#send:disabled, .sessions button:disabled, .msg .files button:disabled { opacity: 0.6; cursor: default; }
 .footer { display: flex; gap: 6px; padding: 4px 10px 8px; align-items: center; font-size: 0.9em; color: var(--vscode-descriptionForeground); }
 .footer button { background: none; border: none; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 2px 4px; border-radius: 4px; }
 .footer button:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }

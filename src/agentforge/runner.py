@@ -133,7 +133,20 @@ class Runner:
             if last_author and last_author["status"] == "done" and last_author["session_id"]
             else None
         )
-        author = None
+        if (
+            row["status"] == "needs_review"
+            and spec.require_review
+            and last_author
+            and last_author["status"] == "done"
+            and last_good
+            and last_good == last_author["commit_sha"]
+        ):
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
+            result, feedback = self._verify(spec, ws, base, last_author["attempt"], last_author["provider"], "")
+            if result is not None:
+                return result
+
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             if self._cancelled(spec):
                 return self._cancel_outcome(spec)
@@ -164,35 +177,42 @@ class Runner:
             if res.session_id:
                 prev = (author, res.session_id)
 
-            ok, gate_report, results = self._gates(spec, ws, base, attempt)
-            if not ok:
-                missing = next((m for m in map(G.missing_tool, results) if m), None)
-                if missing:
-                    # The test command cannot run on this machine; another author attempt would only spend tokens.
-                    led.update_task(tid, status="paused")
-                    return Outcome(
-                        tid,
-                        "paused",
-                        f"the test command could not run here ({missing}). Install the tool or change the "
-                        f"acceptance command, then `agentforge resume {tid}`.",
-                    )
-                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
-                continue
-            if not spec.require_review:
-                return self._finish(spec, ws, base, results, None, res.text)
-            if self._cancelled(spec):
-                return self._cancel_outcome(spec)
-            verdict, issues = self._review(spec, ws, base, author, attempt)
-            if verdict == "approve":
-                return self._finish(spec, ws, base, results, "approved", res.text)
-            if verdict == "unavailable":
-                led.update_task(tid, status="needs_review")
-                return Outcome(tid, "needs_review", issues)
-            feedback = "An independent reviewer requested changes:\n" + issues
+            result, feedback = self._verify(spec, ws, base, attempt, author, res.text)
+            if result is not None:
+                return result
         led.update_task(tid, status="failed")
         return Outcome(
             tid, "failed", f"no verified result after {spec.max_attempts} attempts. Last feedback: {feedback[:400]}"
         )
+
+    def _verify(self, spec, ws, base, attempt, author, notes) -> tuple[Outcome | None, str]:
+        tid = spec.id
+        ok, gate_report, results = self._gates(spec, ws, base, attempt)
+        if not ok:
+            missing = next((m for m in map(G.missing_tool, results) if m), None)
+            if missing:
+                self.ledger.update_task(tid, status="paused")
+                return (
+                    Outcome(
+                        tid,
+                        "paused",
+                        f"the test command could not run here ({missing}). Install the tool or change the "
+                        f"acceptance command, then `agentforge resume {tid}`.",
+                    ),
+                    "",
+                )
+            return None, "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
+        if self._cancelled(spec):
+            return self._cancel_outcome(spec), ""
+        if not spec.require_review:
+            return self._finish(spec, ws, base, results, None, notes), ""
+        verdict, issues = self._review(spec, ws, base, author, attempt)
+        if verdict == "approve":
+            return self._finish(spec, ws, base, results, "approved", notes), ""
+        if verdict == "unavailable":
+            self.ledger.update_task(tid, status="needs_review")
+            return Outcome(tid, "needs_review", issues), ""
+        return None, "An independent reviewer requested changes:\n" + issues
 
     # ---------------------------------------------------------------- pieces
     def _cancelled(self, spec) -> bool:
@@ -307,7 +327,7 @@ class Runner:
         if not res.ok:
             self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")
             return "unavailable", f"reviewer {reviewer} failed: {res.error}"
-        verdict, issues = parse_verdict(res.text)
+        verdict, issues = parse_verdict(res.text, invalid="unavailable")
         note = "" if independent else " (same provider, fresh read-only session)"
         self.ledger.finish_step(
             sid,
@@ -411,7 +431,7 @@ class Runner:
         )
 
 
-def parse_verdict(text: str) -> tuple[str, str]:
+def parse_verdict(text: str, *, invalid: str = "changes") -> tuple[str, str]:
     for raw in reversed(_VERDICT.findall(text or "")):
         try:
             data = json.loads(raw)
@@ -421,4 +441,4 @@ def parse_verdict(text: str) -> tuple[str, str]:
         if v in ("approve", "changes"):
             issues = data.get("issues") or []
             return v, "\n".join(f"- {i}" for i in issues) if isinstance(issues, list) else str(issues)
-    return "changes", "- Reviewer did not return a valid verdict line; treat as not approved."
+    return invalid, "Reviewer did not return a valid verdict line. Review is still pending."
