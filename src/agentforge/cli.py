@@ -704,6 +704,9 @@ def main(argv=None) -> int:
     from .cli_m3 import register as register_m3
 
     register_m3(sub)
+    from .cli_m4 import register as register_m4
+
+    register_m4(sub)
     args = p.parse_args(argv)
     if getattr(args, "cmd", None) == "providers":
         args.model_given = args.model is not None

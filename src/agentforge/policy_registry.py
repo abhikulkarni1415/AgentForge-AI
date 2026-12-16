@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 
 POLICY_TYPES = (
@@ -139,6 +140,18 @@ class PolicyRegistry:
         self.db.executescript(SCHEMA)
 
     # ------------------------------------------------------------------ helpers
+    @contextmanager
+    def _atomic(self):
+        """All-or-nothing for multi-row changes (activation, rollback): an interruption leaves the old state."""
+        self.db.execute("SAVEPOINT m4_policy")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK TO m4_policy")
+            self.db.execute("RELEASE m4_policy")
+            raise
+        self.db.execute("RELEASE m4_policy")
+
     def _log(self, p: Policy | str, action: str, actor: str, **detail) -> None:
         pid, ver = (p.id, p.version) if isinstance(p, Policy) else (p, None)
         self.db.execute(
@@ -313,11 +326,12 @@ class PolicyRegistry:
             raise PolicyError(f"{p.ref} lacks a passed validation or an owner approval")
         if protected_keys(p.body):
             raise PolicyError("policy body touches immutable constraints")
-        cur = self.active(p.type)
-        if cur is not None and cur.ref != p.ref:
-            p.previous_stable = cur.ref
-            self._move(cur, "retired", actor, replaced_by=p.ref)
-        return self._move(p, "active", actor, previous=p.previous_stable)
+        with self._atomic():
+            cur = self.active(p.type)
+            if cur is not None and cur.ref != p.ref:
+                p.previous_stable = cur.ref
+                self._move(cur, "retired", actor, replaced_by=p.ref)
+            return self._move(p, "active", actor, previous=p.previous_stable)
 
     def suspend(self, p: Policy, actor: str, reason: str = "") -> Policy:
         """Suspension is a safety action: the owner, or an engine reporting a regression, may suspend."""
@@ -335,14 +349,14 @@ class PolicyRegistry:
         cur = self.active(type_)
         if cur is None:
             raise PolicyError(f"no active {type_} policy to roll back")
-        self._move(cur, "retired", actor, rollback=True)
-        if not cur.previous_stable:
-            return None
-        prev = self.ref(cur.previous_stable)
-        prev.status = "suspended"  # retired -> active isn't a normal transition; rollback is the one exception
-        self._save(prev)
-        restored = self._move(prev, "active", actor, rollback_from=cur.ref)
-        return restored
+        with self._atomic():
+            self._move(cur, "retired", actor, rollback=True)
+            if not cur.previous_stable:
+                return None
+            prev = self.ref(cur.previous_stable)  # raises if the previous version is gone: nothing changes
+            prev.status = "suspended"  # retired -> active isn't a normal transition; rollback is the one exception
+            self._save(prev)
+            return self._move(prev, "active", actor, rollback_from=cur.ref)
 
     # ------------------------------------------------------------------ freeze and preferences
     def frozen(self) -> bool:

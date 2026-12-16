@@ -158,7 +158,15 @@ class Pipeline:
         budget = BudgetTracker.from_config(self.config) if f["budget"] else BudgetTracker()
         from_repo = code and not light and (f["retrieval"] or f["memory"] or f["skills"])
 
-        # 1. route (data sharing before preferences)
+        # 1. route (data sharing before preferences); M4 adaptive history only with an active approved policy
+        hist, adaptive_note = None, None
+        if f["routing"] and not provider and not light:
+            from .m4 import adaptive_history
+
+            role0 = "plan" if code else "summaries"
+            hist, adaptive_note = adaptive_history(
+                self.config, self.ledger, request, list(dict.fromkeys(self.config.routing.get(role0, [])))
+            )
         if f["routing"] or provider:
             d = route(
                 request,
@@ -171,8 +179,10 @@ class Pipeline:
                 model=model,
                 allow_paid=allow_paid,
                 from_repository=from_repo,
-                history=None,
+                history=hist,
             )
+            if adaptive_note:
+                d.explanation.append(adaptive_note)
             if d.refused and not provider and not code:
                 d = route(
                     request,
