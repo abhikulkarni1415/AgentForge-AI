@@ -403,7 +403,8 @@ def resume_prompt(cp: dict) -> str:
         f"Objective: {cp['objective']}",
         block("Requirements (unchanged, all still apply)", cp.get("requirements")),
         block("Approvals already given", cp.get("approvals")),
-        f"Repository: branch {cp.get('branch') or '?'}, HEAD {cp.get('head') or '?'}, worktree {cp.get('worktree') or '?'}",
+        f"Repository: branch {cp.get('branch') or '?'}, HEAD {cp.get('head') or '?'}, "
+        f"worktree {cp.get('worktree') or '?'}",
         block("Changed files", cp.get("changed_files")),
         block("Verified facts", cp.get("verified_facts")),
         block("Hypotheses (not verified)", cp.get("hypotheses")),

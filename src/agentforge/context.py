@@ -221,7 +221,7 @@ def compose(
             dropped.append(
                 {"kind": reduced[idx].kind, "ref": reduced[idx].ref, "evidence": ref, "est_tokens": sizes[idx]}
             )
-    kept_items = [it for it, k in zip(reduced, keep) if k]
+    kept_items = [it for it, k in zip(reduced, keep, strict=True) if k]
     text = "\n\n".join(it.text for it in kept_items)
     est = estimate_tokens(text)
     return Composed(
