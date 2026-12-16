@@ -19,6 +19,9 @@ from .spec import SpecError, TaskSpec
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".agentforge", ".next", "target"}
 MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle")
+# The planner gets a summary of every repository, so it needs only a few tool turns. A provider can set its own
+# limit with plan_max_turns; its general max_turns (30 for Claude) is for coding and is not used here.
+PLAN_MAX_TURNS = 6
 
 
 class PlanError(ValueError):
@@ -60,6 +63,8 @@ def plan_prompt(request: str, repos: dict[str, Path]) -> str:
             "You are planning one change across several git repositories. Do not edit any files.",
             f"Request from the developer:\n{request.strip()}",
             f"Repositories in this workspace ({names}):\n\n{summaries}",
+            "Rely on these summaries. Open a file only when a summary is not enough to decide; do not list or "
+            "search whole repositories.",
             "Decide which repositories need a change. Leave out repositories that do not. Order the parts so that "
             "providers of an API or shared code come before their consumers. For each part give a precise "
             "objective, path patterns it may change, and shell commands that prove the part works (prefer the "
@@ -154,6 +159,14 @@ def to_toml(spec: MultiSpec, request: str = "") -> str:
     return "\n".join(out) + "\n"
 
 
+def plan_turns(pc) -> int:
+    """Tool-turn limit for one planning call: plan_max_turns if set, else PLAN_MAX_TURNS."""
+    value = pc.extra.get("plan_max_turns", PLAN_MAX_TURNS)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
+        raise PlanError(f"{pc.name}: plan_max_turns must be a whole number from 1 to 100")
+    return value
+
+
 def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
     """One read-only planning call; usage is recorded in the ledger like any other run."""
     if not request.strip():
@@ -174,7 +187,7 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
         prompt=plan_prompt(request, config.repos),
         workdir=config.root,
         read_only=True,
-        max_turns=pc.max_turns,
+        max_turns=plan_turns(pc),
         timeout_s=60 * pc.timeout_minutes,
         model=pc.extra.get("model"),
     )

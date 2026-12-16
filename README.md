@@ -147,6 +147,10 @@ One read-only model call (routing role `plan`) reads a short summary of every re
 `.agentforge/plans/<id>.toml`: which repositories change, what each part is, and which commands prove it.
 Repositories that need no change are left out. Nothing runs until you run that file (or pass `--yes`).
 
+The planning call is told to rely on those summaries and gets at most 6 tool turns, not the provider's coding
+limit (`max_turns`). Set `plan_max_turns = <1-100>` under a provider to change it. Only the Claude CLI enforces a
+turn limit today (`--max-turns`); for the other providers the summaries-first instruction is the only limit.
+
 ### MCP server
 
 `python -m agentforge mcp serve` lets the Claude Code or Codex chat call the Kernel. The full setup and usage guide,

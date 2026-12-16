@@ -53,6 +53,31 @@ def test_plan_is_written_but_not_run(ws):
     assert led.task_usage(next(iter(statuses))).input_tokens == 100  # planning usage is measured
 
 
+def test_plan_uses_small_turn_limit_and_summaries_first(ws):
+    root, cfg, led = ws
+    cfg.providers["author"].max_turns = 30  # the coding limit must not leak into planning
+    planner = FakeAdapter(script=[FakeStep(text=json.dumps(PLAN))])
+    make_plan(cfg, led, {"author": planner}, "add OTP login")
+    call = planner.calls[0]
+    assert call.max_turns == 6 and call.read_only
+    assert "Rely on these summaries" in call.prompt
+    assert call.prompt.index("## repository: api") < call.prompt.index("Rely on these summaries")
+
+
+def test_plan_turn_limit_override_and_validation(ws):
+    root, cfg, led = ws
+    cfg.providers["author"].extra["plan_max_turns"] = 3
+    planner = FakeAdapter(script=[FakeStep(text=json.dumps(PLAN))])
+    make_plan(cfg, led, {"author": planner}, "add OTP login")
+    assert planner.calls[0].max_turns == 3
+    for bad in (0, 101, "6", True):
+        cfg.providers["author"].extra["plan_max_turns"] = bad
+        quiet = FakeAdapter(script=[FakeStep(text=json.dumps(PLAN))])
+        with pytest.raises(PlanError, match="plan_max_turns"):
+            make_plan(cfg, led, {"author": quiet}, f"add OTP login {bad!r}")
+        assert quiet.calls == []  # rejected before any provider call
+
+
 def test_plan_rejects_unknown_repo_and_garbage(ws):
     root, cfg, led = ws
     bad = dict(PLAN, repos=[{"name": "mobile", "objective": "x", "acceptance": ["true"]}])
