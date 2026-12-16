@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -98,6 +98,18 @@
         "icon": "$(git-merge)"
       },
       {
+        "command": "agentforge.applyFiles",
+        "title": "Accept Some Files of a Task (one commit, no push)",
+        "category": "AgentForge",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "agentforge.unapplyTask",
+        "title": "Undo Apply of a Task",
+        "category": "AgentForge",
+        "icon": "$(discard)"
+      },
+      {
         "command": "agentforge.nexora",
         "title": "Nexora Commands (Routing, Knowledge, Learning, Policies)",
         "category": "AgentForge",
@@ -184,6 +196,14 @@
         },
         {
           "command": "agentforge.applyTask",
+          "when": "view == agentforgeTasks && viewItem == worktree-applicable"
+        },
+        {
+          "command": "agentforge.applyFiles",
+          "when": "view == agentforgeTasks && viewItem == worktree-applicable"
+        },
+        {
+          "command": "agentforge.unapplyTask",
           "when": "view == agentforgeTasks && viewItem == worktree-applicable"
         }
       ],

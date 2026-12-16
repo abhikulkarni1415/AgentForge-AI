@@ -401,7 +401,11 @@ class ChatController {
     });
     this._save();
     if (this.host.applyTask) {
-      this._add({ role: "system", text: `Auto: applying \`${data.branch}\` to your folder (no push).` });
+      this._add({
+        role: "system",
+        text: `Auto: applying \`${data.branch}\` to your folder (no push).`,
+        actions: [{ label: "Undo apply", message: { type: "unapplyTask", id: data.task_id } }],
+      });
       await this.host.applyTask(data.task_id, true);
     }
     this.host.post({ type: "refreshTasks" });
@@ -445,10 +449,14 @@ class ChatController {
               "them into your checked-out branch (nothing is pushed), or review the branch first."
             : "Verified. Review the branch `agentforge/…` and merge it yourself."
           : "The run stopped before it was verified. The log above says why; resume it from the task list.",
-        ...(ok && taskId && !autoApply ? { actions: [{ label: "Apply to my folder", message: { type: "applyTask", id: taskId } }] } : {}),
+        ...(ok && taskId && !autoApply ? { actions: lib.verifiedActions(taskId) } : {}),
       });
     if (ok && taskId && autoApply && this.host.applyTask) {
-      this._add({ role: "system", text: `Auto: applying \`agentforge/${taskId}\` to your folder (no push).` });
+      this._add({
+        role: "system",
+        text: `Auto: applying \`agentforge/${taskId}\` to your folder (no push).`,
+        actions: [{ label: "Undo apply", message: { type: "unapplyTask", id: taskId } }],
+      });
       await this.host.applyTask(taskId, true);
     }
     this.host.post({ type: "refreshTasks" });

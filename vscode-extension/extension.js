@@ -308,8 +308,52 @@ async function applyTask(t, auto = false) {
   );
   if (ok !== "Apply") return;
   const res = await cli(["apply", id, "--yes"], { show: true });
-  if (res.code === 0) vscode.window.showInformationMessage(`Applied ${id}. The changes are in your folder now.`);
-  else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
+  if (res.code === 0) {
+    const undo = await vscode.window.showInformationMessage(`Applied ${id}. The changes are in your folder now.`, "Undo");
+    if (undo === "Undo") await unapplyTask(id);
+  } else vscode.window.showErrorMessage(`Could not apply ${id}: ${res.out.trim().split("\n").pop()}`);
+  tree.refresh();
+}
+
+// Per-file accept: pick some of the task's changed files; they come in as one commit (all or nothing).
+async function applyFiles(t) {
+  const id = typeof t === "string" ? t : t && t.id;
+  if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
+  const res = await cli(["changes", id, "--json"]);
+  let rows;
+  try {
+    rows = JSON.parse(res.out);
+  } catch {
+    return vscode.window.showErrorMessage(`Could not list the changes of ${id}: ${res.out.trim().split("\n").pop()}`);
+  }
+  if (!rows.length) return vscode.window.showInformationMessage(`${id} changes no files relative to your branch.`);
+  const picks = await vscode.window.showQuickPick(lib.changeItems(rows), {
+    canPickMany: true,
+    placeHolder: `Accept which files of ${id}? (one commit in your branch, nothing pushed)`,
+  });
+  if (!picks || !picks.length) return;
+  const files = picks.map((p) => p.path);
+  const applied = await cli(["apply", id, "--yes", "--files", ...files], { show: true });
+  if (applied.code === 0) {
+    const undo = await vscode.window.showInformationMessage(`Accepted ${files.length} file(s) of ${id}.`, "Undo");
+    if (undo === "Undo") await unapplyTask(id);
+  } else vscode.window.showErrorMessage(`Could not accept the files: ${applied.out.trim().split("\n").pop()}`);
+  tree.refresh();
+}
+
+async function unapplyTask(t) {
+  const id = typeof t === "string" ? t : t && t.id;
+  if (!id) return vscode.window.showWarningMessage("Pick a task in the task list.");
+  const ok = await vscode.window.showWarningMessage(
+    `Undo the last apply of "${id}"? If it is your newest commit it is removed; otherwise a revert commit is ` +
+      "added. Nothing is pushed.",
+    { modal: true },
+    "Undo apply",
+  );
+  if (ok !== "Undo apply") return;
+  const res = await cli(["unapply", id, "--yes"], { show: true });
+  if (res.code === 0) vscode.window.showInformationMessage(res.out.trim().split("\n").pop());
+  else vscode.window.showErrorMessage(`Could not undo: ${res.out.trim().split("\n").pop()}`);
   tree.refresh();
 }
 
@@ -381,6 +425,8 @@ function activate(context) {
   reg("agentforge.doctor", () => cli(["doctor"], { show: true }));
   reg("agentforge.setupMcp", setupMcp);
   reg("agentforge.applyTask", applyTask);
+  reg("agentforge.applyFiles", applyFiles);
+  reg("agentforge.unapplyTask", unapplyTask);
   reg("agentforge.nexora", (id) => nexora(typeof id === "string" ? id : undefined));
   reg("agentforge.nexoraRecommend", () => nexora("rec-routing"));
   reg("agentforge.nexoraLearning", () => nexora("learn-status"));

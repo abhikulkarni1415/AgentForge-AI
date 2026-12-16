@@ -226,7 +226,10 @@ test("a verified task offers Apply to my folder; a failed one does not", async (
   await c.send("fix the bug", "auto", "task", "pytest -q");
   const id = Object.keys(host.files)[0].split("/").pop().replace(/\.toml$/, "");
   const done = c.session().messages.at(-1);
-  assert.deepStrictEqual(done.actions, [{ label: "Apply to my folder", message: { type: "applyTask", id } }]);
+  assert.deepStrictEqual(done.actions, [
+    { label: "Apply to my folder", message: { type: "applyTask", id } },
+    { label: "Choose files…", message: { type: "applyFiles", id } },
+  ]);
   assert.match(done.text, new RegExp(`agentforge/${id}`));
 
   const bad = fakeHost({ replies: [{ code: 2, out: "fix: failed" }, USAGE] });
@@ -394,4 +397,24 @@ test("stopping a task run records the task as cancelled (branch kept)", async ()
 
 test("cancelled tasks can be resumed from the task list", () => {
   assert.strictEqual(lib.contextValue({ id: "t1", status: "cancelled" }), "resumable");
+});
+
+test("per-file accept rows come from `changes --json`", () => {
+  const rows = lib.changeItems([
+    { path: "src/a.py", added: 3, deleted: 1 },
+    { path: "logo.png", added: null, deleted: null },
+  ]);
+  assert.deepStrictEqual(rows.map((r) => [r.label, r.description, r.picked]), [
+    ["src/a.py", "+3 -1", true],
+    ["logo.png", "binary", true],
+  ]);
+});
+
+test("an auto-applied task offers Undo apply", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "verified" }] });
+  host.applyTask = async () => {};
+  const c = new ChatController(host);
+  await c.runFile("/p/t2.toml", false, "t2", true);
+  const auto = c.session().messages.find((m) => /Auto: applying/.test(m.text || ""));
+  assert.deepStrictEqual(auto.actions, [{ label: "Undo apply", message: { type: "unapplyTask", id: "t2" } }]);
 });

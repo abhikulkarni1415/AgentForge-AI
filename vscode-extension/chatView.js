@@ -111,6 +111,10 @@ class ChatViewProvider {
           return this._connect(msg.name, msg.type2, msg.installed);
         case "applyTask":
           return vscode.commands.executeCommand("agentforge.applyTask", msg.id);
+        case "applyFiles":
+          return vscode.commands.executeCommand("agentforge.applyFiles", msg.id);
+        case "unapplyTask":
+          return vscode.commands.executeCommand("agentforge.unapplyTask", msg.id);
         case "openFile":
           return vscode.window.showTextDocument(vscode.Uri.file(msg.path));
         default:

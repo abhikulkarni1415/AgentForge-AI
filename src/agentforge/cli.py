@@ -213,11 +213,76 @@ def cmd_apply(args) -> int:
         return 2
     cfg, led = _open(root)
     try:
-        done = apply_task(root, led, args.task_id, "owner")
+        done = apply_task(root, led, args.task_id, "owner", files=args.files)
     except ApplyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(done.summary())
+    return 0
+
+
+def cmd_unapply(args) -> int:
+    from .apply import ApplyError, unapply_task
+
+    root = _root(args)
+    _guard(root)
+    if not args.yes:
+        print("undoing an apply changes your checked-out branch: re-run with --yes", file=sys.stderr)
+        return 2
+    _cfg, led = _open(root)
+    try:
+        print(unapply_task(root, led, args.task_id, "owner").summary())
+    except ApplyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_changes(args) -> int:
+    from .apply import ApplyError, changes
+
+    root = _root(args)
+    _cfg, led = _open(root)
+    try:
+        rows = changes(root, led, args.task_id)
+    except (ApplyError, GitError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    for r in rows:
+        counts = "binary" if r["added"] is None else f"+{r['added']} -{r['deleted']}"
+        print(f"  {counts:<14} {r['path']}")
+    print(f"{len(rows)} file(s). Accept some: agentforge apply {args.task_id} --yes --files <path> ...")
+    return 0
+
+
+def cmd_checkpoints(args) -> int:
+    root = _root(args)
+    _cfg, led = _open(root)
+    if led.task(args.task_id) is None:
+        sys.exit(f"error: no task {args.task_id}")
+    rows = [
+        {
+            "attempt": s["attempt"],
+            "step": s["name"],
+            "status": s["status"],
+            "provider": s["provider"],
+            "commit": s["commit_sha"],
+        }
+        for s in led.steps(args.task_id)
+        if s["commit_sha"]
+    ]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print(f"{args.task_id}: no checkpoints yet")
+    for r in rows:
+        print(
+            f"  attempt {r['attempt']:<3} {r['step']:<8} {r['status']:<10} {r['provider'] or '':<10} {r['commit'][:10]}"
+        )
     return 0
 
 
@@ -763,7 +828,20 @@ def main(argv=None) -> int:
     ap = sub.add_parser("apply", help="owner: merge a verified task's branch into the checked-out branch (no push)")
     ap.add_argument("task_id")
     ap.add_argument("--yes", action="store_true", help="confirm the merge")
+    ap.add_argument("--files", nargs="+", help="accept only these files (one commit, all or nothing)")
     ap.set_defaults(fn=cmd_apply)
+    ua = sub.add_parser("unapply", help="owner: undo the last apply of a task (reset if newest, else revert)")
+    ua.add_argument("task_id")
+    ua.add_argument("--yes", action="store_true", help="confirm")
+    ua.set_defaults(fn=cmd_unapply)
+    ch = sub.add_parser("changes", help="files a task changed, with line counts (for per-file accept)")
+    ch.add_argument("task_id")
+    ch.add_argument("--json", action="store_true")
+    ch.set_defaults(fn=cmd_changes)
+    cp = sub.add_parser("checkpoints", help="the commits a task made, one per attempt")
+    cp.add_argument("task_id")
+    cp.add_argument("--json", action="store_true")
+    cp.set_defaults(fn=cmd_checkpoints)
     sub.add_parser("bench", help="cost per verified task by arm tag").set_defaults(fn=cmd_bench)
     h = sub.add_parser("handoff", help="search handoffs")
     h.add_argument("action", choices=["search"])

@@ -68,6 +68,24 @@ function describe(task) {
   return `${task.status} · in ${fmtTokens(task.input_tokens)} / out ${fmtTokens(task.output_tokens)}`;
 }
 
+// Buttons under a verified task in the chat.
+function verifiedActions(taskId) {
+  return [
+    { label: "Apply to my folder", message: { type: "applyTask", id: taskId } },
+    { label: "Choose files…", message: { type: "applyFiles", id: taskId } },
+  ];
+}
+
+// Quick-pick rows for per-file accept, from `agentforge changes --json`.
+function changeItems(rows) {
+  return rows.map((r) => ({
+    label: r.path,
+    description: r.added === null || r.added === undefined ? "binary" : `+${r.added} -${r.deleted}`,
+    path: r.path,
+    picked: true,
+  }));
+}
+
 function contextValue(task) {
   if (RESUMABLE.has(task.status) && !task.id.includes("--")) return "resumable";
   if (DONE.has(task.status) && task.branch && !task.id.includes("--")) return "worktree-applicable";
@@ -107,6 +125,8 @@ module.exports = {
   childGitRepos,
   cliArgs,
   contextValue,
+  changeItems,
+  verifiedActions,
   describe,
   fmtTokens,
   isMultiRepoTask,

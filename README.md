@@ -40,7 +40,13 @@ Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` conti
 When a task is verified, `agentforge apply <id> --yes` merges its branch into the branch checked out in your
 folder (the VS Code panel shows this as **Apply to my folder**). It is the owner's merge: it needs `--yes`, is not
 offered to agents over MCP, never pushes, refuses uncommitted changes in your folder, and aborts cleanly on a
-conflict. `git reset --merge ORIG_HEAD` undoes it.
+conflict. `agentforge unapply <id> --yes` undoes it: while the apply is your newest commit it is removed
+(`git reset --keep`), after newer commits it is reverted with a new commit, so later work is kept.
+
+To take only part of a task, `agentforge changes <id>` lists its files with line counts and
+`agentforge apply <id> --yes --files <path> ...` brings in just those, as one commit (all or nothing: if one file does
+not apply cleanly, nothing changes). `agentforge checkpoints <id>` lists the commit of each attempt. VS Code: **Choose
+files…** under a verified task, **Undo apply** after an apply, and both in the task list.
 
 `agentforge cancel <id>` stops a task. A background run (started over MCP) ends at once together with its provider
 processes; a run in another terminal stops before its next step. The task becomes `cancelled`, its branch and
