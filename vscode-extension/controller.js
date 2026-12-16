@@ -474,7 +474,9 @@ class ChatController {
       this._add({
         role: ok ? "system" : "error",
         text: ok
-          ? taskId
+          ? taskId && autoApply
+            ? `Verified (tests and independent review passed) on branch \`agentforge/${taskId}\`.`
+            : taskId
             ? `Verified. The changes are on branch \`agentforge/${taskId}\`. **Review changes** shows each file's ` +
               "diff; **Apply to my folder** writes them as uncommitted changes (Source Control). You commit them."
             : "Verified. Review the branch `agentforge/…` and merge it yourself."

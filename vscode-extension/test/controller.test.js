@@ -436,6 +436,9 @@ test("an auto-applied task writes uncommitted changes and offers Review and Undo
   ]);
   assert.strictEqual(auto.files.length, 2);
   assert.deepStrictEqual(applied, [["t2", true]]);
+  // Auto applies by itself, so the verified line does not tell the owner to click Apply.
+  const verified = c.session().messages.find((m) => /^Verified/.test(m.text || ""));
+  assert.doesNotMatch(verified.text, /Apply to my folder/);
 });
 
 test("review picker: accept all, accept chosen, reject, then one diff row per file", () => {
