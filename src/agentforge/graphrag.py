@@ -41,7 +41,7 @@ INTENTS = {
     "changes": (r"\b(chang(ed|es)|since|release|recent|commit\w*|history)\b", ["MODIFIES", "FIXES"], "in"),
     "repositories": (r"\b(repositor\w*|repos?|services?|apps?)\b", ["DEPENDS_ON", "CONTAINS"], "in"),
 }
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}|(?:REQ|FR|NFR|US|BR)-\d+|/[\w{}/.-]+|[\w./-]+\.[a-z0-9]{1,5}\b")
+_IDENT = re.compile(r"[\w./-]+\.[a-z0-9]{1,5}\b|/[\w{}/.-]+|(?:REQ|FR|NFR|US|BR)-\d+|[A-Za-z_][A-Za-z0-9_]{2,}")
 _STOP = {
     "which", "what", "where", "this", "that", "the", "and", "for", "with", "from", "into", "does", "should",
     "must", "before", "changing", "change", "function", "service", "file", "tests", "test", "cover", "covers",
@@ -135,6 +135,9 @@ def resolve(graph: KnowledgeGraph, entities, namespaces) -> tuple[list, list[str
             hits = [
                 n for ns in namespaces for n in graph.nodes_in([ns], "api_endpoint") if n.key.split(" ", 1)[-1] == p
             ]
+        if not hits and re.search(r"\.[a-z0-9]{1,5}$", e):  # a file name or partial path
+            hits = [n for n in graph.find(e, namespaces=namespaces, types=["file"], exact=False, limit=5)
+                    if n.key == e or n.key.endswith("/" + e)]  # fmt: skip
         if not hits and "." in e and "/" not in e:
             hits = graph.find(e.rsplit(".", 1)[-1], namespaces=namespaces, limit=3)
         (found.extend(hits) if hits else missing.append(e))
@@ -224,6 +227,16 @@ class HybridRetriever:
             for e in path:
                 conf *= e.confidence if e.confidence is not None else 1.0
             score = 10.0 - depth * 2 + _RANK.get(status, 0) + conf
+            if plan.intent == "dependents" and depth < plan.max_depth:
+                # a dependent handler carries the change to the endpoint it exposes
+                for e in g.edges(nid, "out", ["EXPOSES"]):
+                    ep = g.node(e.dst)
+                    if ep is not None and ep.ns in self.ns and all(ep.id != x.node_id for x in res.evidence):
+                        res.evidence.append(
+                            Evidence(ep.ref(), "graph", path=ep.source, line=ep.attrs.get("line"), status="verified",
+                                     score=9.0 - depth * 2, via=" ".join(self._hop(x) for x in [*path, e]), ns=ep.ns,
+                                     node_id=ep.id)
+                        )  # fmt: skip
             res.evidence.append(
                 Evidence(
                     n.ref(),
@@ -254,7 +267,9 @@ class HybridRetriever:
             return
         for h in hits:
             res.evidence.append(
-                Evidence(h.provenance(), "index", h.text, h.path, h.line_start, "verified", 3.0 + h.score)
+                Evidence(
+                    h.provenance(), "index", h.text, h.path, h.line_start, "verified", 2.5 + min(max(h.score, 0.0), 1.0)
+                )
             )
 
     def _memory(self, res: Result, query: str, data_class: str) -> None:

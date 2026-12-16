@@ -215,11 +215,11 @@ class Server:
 
     def tool_agentforge_graph_query(self, question: str, max_chars: int = 4000) -> str:
         self._cli("graph", "update")
-        return self._cli("graph", "query", "--max-chars", str(int(max_chars)), "--", question)
+        return self._cli("graph", "query", _positional(question), "--max-chars", str(int(max_chars)))
 
     def tool_agentforge_impact(self, target: str) -> str:
         self._cli("graph", "update")
-        return self._cli("impact", "--", target)
+        return self._cli("impact", _positional(target))
 
     def tool_agentforge_handoff_search(self, query: str, limit: int = 5) -> str:
         return self._cli("handoff", "search", query, "--limit", str(limit))
@@ -373,6 +373,11 @@ class Server:
                 stdout.write(json.dumps(reply, separators=(",", ":")) + "\n")
                 stdout.flush()
         return 0
+
+
+def _positional(text: str) -> str:
+    """Free text as one positional argument: a leading '-' must not be parsed as an option (no '--' needed)."""
+    return " " + text if text.startswith("-") else text
 
 
 def _ok(mid, result: dict) -> dict:

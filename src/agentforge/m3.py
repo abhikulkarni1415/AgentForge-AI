@@ -84,7 +84,7 @@ def plan_request(config, ledger, request: str, root: Path | None = None) -> dict
     sens = classify(request).level
     out["classification"] = {"intent": sig.intent, "complexity": sig.complexity, "sensitivity": sens}
     out["steps"] += ["receive", "classify"]
-    if sig.intent == "text" and sig.complexity == "trivial":
+    if sig.intent == "text" and sig.complexity == "trivial" and not CHANGE.search(request):
         out["path"] = "light"
         out["next"] = "answer directly (no repository indexing, graph traversal or agents)"
         return out
@@ -130,8 +130,10 @@ def plan_request(config, ledger, request: str, root: Path | None = None) -> dict
         skill = chosen[0].name if chosen else None
         out["skill"] = skill
         out["steps"].append("select-skill")
-    if f["workflows"] and skill:
-        wf = SKILL_WORKFLOW.get(skill)
+    if f["workflows"]:
+        wf = SKILL_WORKFLOW.get(skill) if skill else None
+        if wf is None and CHANGE.search(request):
+            wf = "feature"
         out["workflow"] = wf
     if f["agents"]:
         caps = (

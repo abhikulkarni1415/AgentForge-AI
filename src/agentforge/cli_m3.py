@@ -367,6 +367,16 @@ def cmd_plan(args) -> int:
     return 0
 
 
+def cmd_m3_eval(args) -> int:
+    from .m3_eval import run_eval, to_markdown
+
+    res = run_eval()
+    if args.out:
+        Path(args.out).write_text(to_markdown(res), encoding="utf-8")
+    _out(res) if args.json else print(to_markdown(res))
+    return 0
+
+
 def register(sub) -> None:
     gr = sub.add_parser("graph", help="knowledge graph: update, rebuild, status, query, export, history")
     gr.add_argument("action", choices=["update", "rebuild", "status", "query", "export", "history"])
@@ -429,3 +439,7 @@ def register(sub) -> None:
     pn = sub.add_parser("plan", help="M3 request plan: evidence, impact, skill, workflow, agents (no model call)")
     pn.add_argument("request", nargs="+", help="the request text, or - for stdin")
     pn.set_defaults(fn=cmd_plan)
+    ev = sub.add_parser("m3-eval", help="offline M3 functional evaluation on built-in fixtures (no model calls)")
+    ev.add_argument("--json", action="store_true")
+    ev.add_argument("--out", help="also write the Markdown report here")
+    ev.set_defaults(fn=cmd_m3_eval)
