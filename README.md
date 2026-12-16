@@ -222,6 +222,19 @@ The M1 acceptance checklist, with each gate's state and the open items, is in
 What M2 starts from, including the provider interfaces, the usage semantics and the known limitations, is in
 [docs/M2_HANDOFF.md](docs/M2_HANDOFF.md).
 
+## Nexora M2 (intelligent core)
+
+M2 adds a model registry, deterministic routing with data-sharing rules, budgets, a local index, a context budget and
+anti-thrashing controller, memory, an analysis cache and an `ask` pipeline. It is off by default (`[m2] enabled`).
+Start at [docs/m2/ARCHITECTURE.md](docs/m2/ARCHITECTURE.md); acceptance status in
+[docs/m2/M2_ACCEPTANCE.md](docs/m2/M2_ACCEPTANCE.md); M3 handoff in [docs/M3_HANDOFF.md](docs/M3_HANDOFF.md).
+
+```powershell
+python -m agentforge ask "why does add() in src\calc.py fail?" --explain
+python -m agentforge context status
+python -m agentforge eval offline docs\m2\eval-tasks.toml
+```
+
 ## Development
 
 ```bash

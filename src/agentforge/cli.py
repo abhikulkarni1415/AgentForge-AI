@@ -103,7 +103,13 @@ def cmd_run(args) -> int:
     if args.tag:
         spec.tags = sorted(set(spec.tags) | set(args.tag))
     cfg, led = _open(root)
-    out = Runner(cfg, led, build_adapters(cfg)).run(spec)
+    adapters = build_adapters(cfg)
+    from .pipeline import Pipeline, features
+
+    pipe = Pipeline(cfg, adapters, led, root) if features(cfg)["enabled"] else None
+    out = Runner(cfg, led, adapters, context_fn=pipe.task_context if pipe else None).run(spec)
+    if pipe is not None:
+        pipe.record_task_outcome(spec, out)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
 
@@ -692,6 +698,9 @@ def main(argv=None) -> int:
     mc = msub.add_parser("config", help="print client configuration for this project")
     mc.add_argument("--write", action="store_true", help="also write .mcp.json in this folder for Claude Code")
     mc.set_defaults(fn=cmd_mcp_config)
+    from .cli_m2 import register as register_m2
+
+    register_m2(sub)
     args = p.parse_args(argv)
     if getattr(args, "cmd", None) == "providers":
         args.model_given = args.model is not None

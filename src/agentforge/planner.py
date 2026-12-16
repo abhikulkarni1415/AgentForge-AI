@@ -17,6 +17,7 @@ from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .multirepo import MultiSpec
 from .spec import SpecError, TaskSpec
+from .usage import run_facts
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".agentforge", ".next", "target"}
 MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle")
@@ -202,6 +203,7 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
         raw=(res.raw or "")[-4000:],
         usage_raw=res.usage_raw,
         **adapters[provider].accounting(),
+        facts=run_facts(req, res, task_class="plan"),
     )
     note_substitution(ledger, record.id, provider, req.model, res.model)
     if not res.ok:

@@ -4,7 +4,7 @@ from conftest import make_config, sh
 from agentforge.adapters import FakeAdapter, FakeStep
 from agentforge.runner import Runner, parse_verdict
 from agentforge.spec import SpecError, TaskSpec
-from agentforge.usage import Usage
+from agentforge.usage import USAGE_VERSION, Usage
 
 FIX = {"src/calc.py": "def add(a, b):\n    return a + b\n"}
 TEST = "python -c \"import sys; sys.path.insert(0, 'src'); import calc; assert calc.add(2, 3) == 5\""
@@ -167,7 +167,7 @@ def test_runner_records_v3_accounting_for_every_step(repo):
     assert len(rows) == 2 and len({r["attempt_id"] for r in rows}) == 2
     assert rows[0]["auth_mode"] == "subscription" and rows[0]["billing_mode"] is None
     assert rows[1]["auth_mode"] is None  # the reviewer declared nothing, so nothing is guessed
-    assert all(r["usage_version"] == 3 and r["completeness"] == "complete" for r in rows)
+    assert all(r["usage_version"] == USAGE_VERSION and r["completeness"] == "complete" for r in rows)
 
 
 def test_review_prompt_treats_the_diff_as_data_and_last_verdict_wins(repo):

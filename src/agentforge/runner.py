@@ -13,6 +13,7 @@ from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .handoff import build_handoff
 from .ledger import Ledger
+from .usage import run_facts
 from .workspace import Workspace, out_of_scope
 
 PAUSABLE = {"quota", "auth", "timeout"}
@@ -28,10 +29,12 @@ class Outcome:
 
 
 class Runner:
-    def __init__(self, config, ledger: Ledger, adapters: dict):
+    def __init__(self, config, ledger: Ledger, adapters: dict, context_fn=None):
         self.config = config
         self.ledger = ledger
         self.adapters = adapters
+        # M2: optional extra context for the author prompt (pipeline.task_context). None keeps M1 behaviour.
+        self.context_fn = context_fn
 
     # ---------------------------------------------------------------- entry points
     def run(self, spec) -> Outcome:
@@ -115,13 +118,13 @@ class Runner:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
             resume = self._resumable(prev, author)
-            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback)
+            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author)
             res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, resume_session=resume)
             if not res.ok and resume and res.error_kind not in PAUSABLE:
                 # The old session could not be continued (expired, deleted, ...): start fresh in the same attempt.
                 led.finish_step(sid, "resume_failed", detail=f"resume of {resume} failed: {res.error}"[:2000])
                 ws.reset_to(ws.head())
-                prompt = self._author_prompt(spec, feedback)
+                prompt = self._author_prompt(spec, feedback, author)
                 res, sid = self._call(spec, "author", attempt, author, prompt, ws.path)
             prev = None
             if not res.ok:
@@ -185,6 +188,7 @@ class Runner:
             resumed_session=req.resume_session,
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
             **self.adapters[provider].accounting(),
+            facts=run_facts(req, res),
         )
         note_substitution(self.ledger, spec.id, provider, req.model, res.model)
         return res, sid
@@ -259,7 +263,7 @@ class Runner:
             return "none"
         return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)
 
-    def _author_prompt(self, spec, feedback: str) -> str:
+    def _author_prompt(self, spec, feedback: str, provider: str | None = None) -> str:
         parts = [
             f"You are working in an isolated git worktree for task '{spec.id}'.",
             f"Objective:\n{spec.objective.strip()}",
@@ -267,6 +271,10 @@ class Runner:
             "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
             "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
         ]
+        if self.context_fn is not None:
+            extra = self.context_fn(spec, provider)  # authorized for the provider that will read it
+            if extra:
+                parts.append(extra)
         if feedback:
             parts.append("Feedback from the previous attempt:\n" + feedback[:6000])
         parts.append(

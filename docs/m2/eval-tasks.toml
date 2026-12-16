@@ -1,0 +1,66 @@
+# Evaluation tasks against this repository (fixed snapshot: run them at the commit you evaluate).
+# `files` = what a naive prompt would paste; `expect_files` = retrieval must find them; `expect_text` = live answer check.
+
+[[task]]
+id = "ledger-usage"
+category = "technical explanation"
+prompt = "How does Ledger.record_usage store the cost of a resumed Claude session?"
+files = ["src/agentforge/ledger.py", "src/agentforge/usage.py"]
+expect_files = ["src/agentforge/ledger.py"]
+expect_text = ["cost"]
+
+[[task]]
+id = "router-paid"
+category = "technical explanation"
+prompt = "Where does router.eligible refuse a paid provider, and which flag allows it?"
+files = ["src/agentforge/router.py", "src/agentforge/spec.py", "src/agentforge/runner.py"]
+expect_files = ["src/agentforge/router.py"]
+expect_text = ["allow_paid"]
+
+[[task]]
+id = "classify-chat"
+category = "technical explanation"
+prompt = "What makes classify_chat return text instead of code?"
+files = ["src/agentforge/console.py"]
+expect_files = ["src/agentforge/console.py"]
+expect_text = ["200"]
+
+[[task]]
+id = "review-diff"
+category = "repeated analysis"
+prompt = "How is the review diff budget applied in reviewdiff.py?"
+files = ["src/agentforge/reviewdiff.py", "src/agentforge/runner.py"]
+expect_files = ["src/agentforge/reviewdiff.py"]
+expect_text = ["budget"]
+
+[[task]]
+id = "secret-scan"
+category = "security-sensitive"
+prompt = "Which secret patterns does the gates secret_scan check?"
+files = ["src/agentforge/gates.py", "src/agentforge/runner.py"]
+expect_files = ["src/agentforge/gates.py"]
+expect_text = ["secret"]
+
+[[task]]
+id = "mcp-path-check"
+category = "security-sensitive"
+prompt = "How does mcp_server _check_id reject path-like task ids?"
+files = ["src/agentforge/mcp_server.py"]
+expect_files = ["src/agentforge/mcp_server.py"]
+expect_text = ["id"]
+
+[[task]]
+id = "worktree-timeout"
+category = "single-file bug context"
+prompt = "What timeout does workspace git() use and what happens when it expires?"
+files = ["src/agentforge/workspace.py", "src/agentforge/runner.py"]
+expect_files = ["src/agentforge/workspace.py"]
+expect_text = ["120"]
+
+[[task]]
+id = "multirepo-resume"
+category = "cross-repository"
+prompt = "How does WorkspaceRunner resume a paused multi-repo task?"
+files = ["src/agentforge/multirepo.py", "src/agentforge/runner.py"]
+expect_files = ["src/agentforge/multirepo.py"]
+expect_text = ["resume"]

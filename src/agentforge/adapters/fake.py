@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..usage import Usage
 from .base import Adapter, RunRequest, RunResult
+from .contract import SUPPORTED, Capability
 
 
 @dataclass
@@ -19,6 +20,7 @@ class FakeStep:
 
 
 class FakeAdapter(Adapter):
+    enforces_read_only = True
     name = "fake"
     binary = None
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}
@@ -29,6 +31,11 @@ class FakeAdapter(Adapter):
         self.calls: list[RunRequest] = []
         if name:
             self.name = name
+
+    def declared(self):
+        caps = super().declared()
+        caps["unattended"] = Capability(SUPPORTED, "local test double; makes no external call")
+        return caps
 
     def run(self, req: RunRequest) -> RunResult:
         self.calls.append(req)

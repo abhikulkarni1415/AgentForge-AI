@@ -12,6 +12,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ClaudeAdapter(Adapter):
+    enforces_read_only = True
     name = "claude"
     binary = "claude"
     # On a resumed run Claude Code reports the whole conversation's cost, earlier runs included (documented).
@@ -102,16 +103,41 @@ class ClaudeAdapter(Adapter):
             cost_usd=data.get("total_cost_usd") if isinstance(data.get("total_cost_usd"), (int, float)) else None,
         )
         ok = not data.get("is_error") and returncode == 0
+        main = _main_model(data.get("modelUsage"))
+        mu = (data.get("modelUsage") or {}).get(main) if main else None
+        compactions, pre_tokens = _compactions(stdout)
         return RunResult(
             ok=ok,
             text=str(data.get("result") or ""),
             usage=usage,
             session_id=data.get("session_id"),
-            model=_main_model(data.get("modelUsage")),
+            model=main,
+            context_window=as_int(mu.get("contextWindow")) if isinstance(mu, dict) else None,
+            num_turns=as_int(data.get("num_turns")),
+            compactions=compactions,
+            compact_pre_tokens=pre_tokens,
             usage_raw={**u, "total_cost_usd": data.get("total_cost_usd")} if u or data.get("total_cost_usd") else None,
             error=None if ok else str(data.get("result") or data.get("subtype") or stderr)[:500],
             raw=stdout,
         )
+
+
+def _compactions(stdout: str) -> tuple[int | None, int | None]:
+    """Native compaction events in stream-json output: `{"type": "system", "subtype": "compact_boundary",
+    "compact_metadata": {"trigger": ..., "pre_tokens": N}}` (Claude Agent SDK message type).
+
+    Status `unverified` for the installed CLI until seen live. None when no event is seen: plain JSON output does
+    not carry them, so absence is unknown, not zero."""
+    count, pre = 0, None
+    for line in (stdout or "").splitlines():
+        if "compact_boundary" not in line:
+            continue
+        obj = _json_line(line)
+        if obj and obj.get("type") == "system" and obj.get("subtype") == "compact_boundary":
+            count += 1
+            meta = obj.get("compact_metadata") or {}
+            pre = as_int(meta.get("pre_tokens")) if isinstance(meta, dict) else pre
+    return (count, pre) if count else (None, None)
 
 
 def _main_model(model_usage) -> str | None:

@@ -116,6 +116,16 @@ class Ledger:
             ("billing_mode", "TEXT"),
             ("provenance", "TEXT"),
             ("completeness", "TEXT"),
+            # USAGE_VERSION 4 (M2): routing and context facts; NULL = unknown
+            ("effort", "TEXT"),
+            ("mode", "TEXT"),
+            ("task_class", "TEXT"),
+            ("ttfo_s", "REAL"),
+            ("duration_s", "REAL"),
+            ("context_window", "INTEGER"),
+            ("num_turns", "INTEGER"),
+            ("compactions", "INTEGER"),
+            ("compact_pre_tokens", "INTEGER"),
         ):
             if col not in have:
                 try:
@@ -203,6 +213,7 @@ class Ledger:
         attempt_id: str | None = None,
         auth_mode: str | None = None,
         billing_mode: str | None = None,
+        facts: dict | None = None,
     ) -> float | None:
         """Record one provider call. Returns the cost stored for this call.
 
@@ -246,7 +257,34 @@ class Ledger:
                 completeness(usage),
             ),
         )
+        if facts:
+            row_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.set_usage_facts(row_id, **facts)
         return cost
+
+    FACT_COLUMNS = (
+        "effort",
+        "mode",
+        "task_class",
+        "ttfo_s",
+        "duration_s",
+        "context_window",
+        "num_turns",
+        "compactions",
+        "compact_pre_tokens",
+    )
+
+    def set_usage_facts(self, row_id: int, **facts) -> None:
+        """Store v4 facts on a usage row. Unknown keys are rejected; None values stay NULL."""
+        bad = set(facts) - set(self.FACT_COLUMNS)
+        if bad:
+            raise ValueError(f"unknown usage facts: {sorted(bad)}")
+        cols = [k for k, v in facts.items() if v is not None]
+        if cols:
+            self.db.execute(
+                f"UPDATE usage SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+                (*[facts[c] for c in cols], row_id),
+            )
 
     def last_reported_cost(self, provider: str, session_id: str) -> float | None:
         row = self.db.execute(
