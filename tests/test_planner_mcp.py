@@ -219,3 +219,25 @@ def test_new_ledger_opened_by_several_processes_at_once(tmp_path):
         ]
         outs = [p.communicate(timeout=60)[0].decode() for p in procs]
         assert all(o.strip() == "ok" for o in outs), outs
+
+
+def test_run_tool_refuses_task_files_outside_the_project(repo, tmp_path):
+    make_config(repo)
+    outside = tmp_path / "outside.toml"
+    outside.write_text('[task]\nid = "out"\nobjective = "noop"\nacceptance = ["true"]\n')
+    s = Server(repo)
+    for task_file in (str(outside), "../outside.toml"):
+        res = rpc(s, "tools/call", {"name": "agentforge_run", "arguments": {"task_file": task_file}})["result"]
+        assert res["isError"] and "inside the project" in res["content"][0]["text"], task_file
+    assert not (repo / ".agentforge" / "logs" / "out.log").exists()
+
+
+@pytest.mark.parametrize("bad", ["../../secret", "a/b", "a\\b", "-x", ".hidden", "a..b", ""])
+def test_task_id_tools_refuse_path_like_ids(repo, bad):
+    make_config(repo)
+    s = Server(repo)
+    for name in ("agentforge_log", "agentforge_resume", "agentforge_status"):
+        res = rpc(s, "tools/call", {"name": name, "arguments": {"task_id": bad}})["result"]
+        if name == "agentforge_status" and bad == "":
+            continue  # an empty id means "all tasks"
+        assert res["isError"] and "invalid task_id" in res["content"][0]["text"], (name, bad)

@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -183,7 +184,7 @@ class Server:
     # ---------------------------------------------------------------- tools
     def tool_agentforge_status(self, task_id: str | None = None) -> str:
         argv = ["workspace", "status"] if self._is_workspace() else ["status"]
-        return self._cli(*argv, *([task_id] if task_id else []))
+        return self._cli(*argv, *([self._check_id(task_id)] if task_id else []))
 
     def tool_agentforge_repos(self) -> str:
         cfg = self._config()
@@ -194,8 +195,15 @@ class Server:
     def tool_agentforge_handoff_search(self, query: str, limit: int = 5) -> str:
         return self._cli("handoff", "search", query, "--limit", str(limit))
 
+    @staticmethod
+    def _check_id(task_id: str) -> str:
+        # Task ids become file names under the state directory: no separators, no leading "-" or ".".
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}", task_id or "") or ".." in task_id:
+            raise ToolError(f"invalid task_id: {task_id!r}")
+        return task_id
+
     def tool_agentforge_log(self, task_id: str, lines: int = 60) -> str:
-        path = self._logs() / f"{task_id}.log"
+        path = self._logs() / f"{self._check_id(task_id)}.log"
         if not path.exists():
             raise ToolError(f"no log for {task_id}")
         return "\n".join(path.read_text(errors="replace").splitlines()[-lines:]) or "(empty log)"
@@ -210,7 +218,10 @@ class Server:
         path = path if path.is_absolute() else self.root / path
         if not path.is_file():
             raise ToolError(f"task file not found: {path}")
-        return path.resolve()
+        path = path.resolve()
+        if not path.is_relative_to(self.root):
+            raise ToolError(f"task file must be inside the project: {self.root}")
+        return path
 
     def tool_agentforge_run(self, task_file: str) -> str:
         import tomllib
@@ -233,6 +244,7 @@ class Server:
         return self._background(spec.id, argv)
 
     def tool_agentforge_resume(self, task_id: str) -> str:
+        self._check_id(task_id)
         argv = ["workspace", "resume", task_id] if self._is_workspace() else ["resume", task_id]
         return self._background(task_id, argv)
 

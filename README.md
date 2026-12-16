@@ -177,6 +177,11 @@ The status table and the provider caveats are in [docs/PROVIDERS.md](docs/PROVID
 `python -m agentforge mcp serve` lets the Claude Code or Codex chat call the Kernel. The full setup and usage guide,
 including Windows steps, is in [docs/MCP.md](docs/MCP.md).
 
+### Security
+
+A worktree isolates source files, not your machine: commands run as you. What the Kernel enforces, what it does not,
+and how to recover are in [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Development
 
 ```bash
