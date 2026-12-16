@@ -5,13 +5,35 @@ from __future__ import annotations
 import json
 
 from ..usage import Usage, from_openai_style
+from . import contract as _contract
 from .base import Adapter, RunRequest, RunResult
+from .contract import EXPERIMENTAL, SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
 class CodexAdapter(Adapter):
     name = "codex"
     binary = "codex"
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}
+
+    def declared(self) -> dict[str, Capability]:
+        caps = super().declared()
+        caps.update(
+            auth=Capability(SUPPORTED, "the CLI's own login; the kernel never reads it"),
+            model_discovery=Capability(EXPERIMENTAL, "codex debug models; a debug command, its output may change"),
+            model_selection=Capability(SUPPORTED, "--model"),
+            reasoning=Capability(SUPPORTED, "-c model_reasoning_effort=<level>; levels come from discovery"),
+            resume=Capability(SUPPORTED, "exec resume <session id>"),
+            streaming=Capability(SUPPORTED, "--json, JSON Lines events"),
+            tools=Capability(SUPPORTED, "--sandbox read-only or workspace-write"),
+            usage=Capability(SUPPORTED, "tokens only; the CLI reports no cost"),
+            quota=Capability(UNSUPPORTED, "no remaining-quota report; limits show up only as errors"),
+            context_limit=Capability(UNVERIFIED, "not reported by exec --json"),
+            unattended=Capability(SUPPORTED, "non-interactive mode, codex exec"),
+        )
+        return caps
+
+    def discover_models(self) -> list[ModelInfo]:
+        return _contract.parse_codex_models(_contract.run_command([self.binary, "debug", "models"]))
 
     def build_command(self, req: RunRequest) -> list[str]:
         # `exec` options go before the `resume` subcommand: the Codex CLI rejects `--sandbox` after `resume <id>`

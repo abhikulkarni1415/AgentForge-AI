@@ -13,6 +13,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..usage import Usage
+from . import contract as _contract
+from .contract import (
+    FIELDS,
+    SUPPORTED,
+    UNSUPPORTED,
+    UNVERIFIED,
+    Capability,
+    ModelInfo,
+    ProviderContract,
+    configured_models,
+    merge_models,
+)
 
 QUOTA = re.compile(r"rate.?limit|usage limit|quota|too many requests|\b429\b|limit reached", re.I)
 AUTH = re.compile(
@@ -106,6 +118,54 @@ class Adapter:
     def stream_events(self, line: str) -> list[dict]:
         """Turn one stdout line of a streaming run into panel events. Adapters that stream override this."""
         return []
+
+    # --- capability contract (see contract.py) ---
+
+    def declared(self) -> dict[str, Capability]:
+        """What this adapter can do. Anything an adapter does not declare stays unverified."""
+        caps = {f: Capability(UNVERIFIED) for f in FIELDS}
+        caps["persistent"] = Capability(UNSUPPORTED, "one process per run; persistent workers are planned for M2")
+        if self.binary:
+            caps["cancellation"] = Capability(
+                SUPPORTED,
+                "timeout kills the run: streaming runs kill the whole process tree, "
+                "non-streaming runs kill the direct child process",
+            )
+        return caps
+
+    def discover_models(self) -> list[ModelInfo]:
+        """Ask the provider which models it offers. Raises NotImplementedError when it cannot be asked."""
+        raise NotImplementedError
+
+    def health(self) -> dict:
+        """Whether the provider can be called now. Never contains a credential."""
+        ok = self.available()
+        detail = "ready" if ok else (f"{self.binary} is not on PATH" if self.binary else "not configured")
+        return {"available": ok, "detail": detail}
+
+    def contract(self, probe: bool = False, discover: bool = False) -> ProviderContract:
+        """The declared contract; `probe` adds the CLI version, `discover` asks the provider for its models."""
+        extra = getattr(self.config, "extra", None) or {}
+        warnings: list[str] = []
+        discovered: list[ModelInfo] = []
+        if discover:
+            try:
+                discovered = self.discover_models()
+            except NotImplementedError:
+                warnings.append("model discovery is not supported for this provider")
+            except Exception as exc:  # noqa: BLE001 - discovery is best effort; it becomes a warning
+                warnings.append(f"model discovery failed: {str(exc)[:200]}")
+        models, merge_warnings = merge_models(discovered, configured_models(self.config))
+        return ProviderContract(
+            name=getattr(self.config, "name", None) or self.name,
+            type=extra.get("type") or self.name,
+            binary=self.binary,
+            version=_contract.probe_version(self.binary) if probe else None,
+            capabilities=self.declared(),
+            models=models,
+            health=self.health(),
+            warnings=warnings + merge_warnings,
+        )
 
     def run(self, req: RunRequest) -> RunResult:
         cmd = self.build_command(req)

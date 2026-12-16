@@ -428,6 +428,17 @@ def cmd_chat(args) -> int:
     return 0 if res["ok"] else 2
 
 
+def _capability_text(c: dict) -> str:
+    head = f"{c['name']} ({c['type']})" + (f" {c['version']}" if c.get("version") else "")
+    lines = [head]
+    for field, cap in c["capabilities"].items():
+        lines.append(f"  {field:<16} {cap['status']:<12} {cap.get('note', '')}".rstrip())
+    if c.get("models"):
+        lines.append("  models: " + ", ".join(m["id"] for m in c["models"]))
+    lines += [f"  warning: {w}" for w in c.get("warnings", [])]
+    return "\n".join(lines)
+
+
 def cmd_providers(args) -> int:
     from .console import (
         ConsoleError,
@@ -441,7 +452,7 @@ def cmd_providers(args) -> int:
 
     root = _ws_root(args)
     action = args.action or "list"
-    if action != "list" and not args.name:
+    if action not in ("list", "capabilities") and not args.name:
         sys.exit(f"error: `providers {action}` needs a provider name")
     if action == "add" and not (args.base_url and args.key_env):
         sys.exit("error: `providers add` needs --base-url and --key-env")
@@ -478,6 +489,13 @@ def cmd_providers(args) -> int:
         sys.exit(f"error: {exc}")
     cfg = Config.load(root)
     adapters = build_adapters(cfg)
+    if action == "capabilities":
+        if args.name and args.name not in adapters:
+            sys.exit(f"error: unknown provider '{args.name}'")
+        names = [args.name] if args.name else list(adapters)
+        contracts = [adapters[n].contract(probe=True, discover=args.discover).to_dict() for n in names]
+        _emit(contracts, args.json, "\n\n".join(_capability_text(c) for c in contracts))
+        return 0
     if action == "test":
         if args.name not in adapters:
             sys.exit(f"error: unknown provider '{args.name}'")
@@ -642,7 +660,9 @@ def main(argv=None) -> int:
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
-    pv.add_argument("action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test"])
+    pv.add_argument(
+        "action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities"]
+    )
     pv.add_argument("name", nargs="?")
     pv.add_argument("--base-url")
     pv.add_argument("--model", default=None)
@@ -657,6 +677,7 @@ def main(argv=None) -> int:
         help='speed: built-in tools chat may use, e.g. Read,Grep,Glob; "default" for the full set, "" for none',
     )
     pv.add_argument("--json", action="store_true")
+    pv.add_argument("--discover", action="store_true", help="capabilities: ask each provider for its model list")
     pv.set_defaults(fn=cmd_providers)
     us = sub.add_parser("usage", help="token use per provider")
     us.add_argument("--json", action="store_true")

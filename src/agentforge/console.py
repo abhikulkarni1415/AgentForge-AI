@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import router
 from .adapters import BUILTIN, RunRequest
+from .adapters.contract import note_substitution
 from .spec import TaskSpec
 from .usage import Usage
 
@@ -433,6 +434,7 @@ def chat(
         cumulative_cost=adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
         **adapters[provider].accounting(),
     )
+    note_substitution(ledger, record.id, provider, req.model, res.model)
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
     u = res.usage
     return {

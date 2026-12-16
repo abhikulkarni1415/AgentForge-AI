@@ -6,6 +6,9 @@ import json
 
 from ..usage import Usage, as_int
 from .base import Adapter, RunRequest, RunResult
+from .contract import SUPPORTED, UNSUPPORTED, Capability
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ClaudeAdapter(Adapter):
@@ -13,6 +16,23 @@ class ClaudeAdapter(Adapter):
     binary = "claude"
     # On a resumed run Claude Code reports the whole conversation's cost, earlier runs included (documented).
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": True, "cumulative_cost_on_resume": True}
+
+    def declared(self) -> dict[str, Capability]:
+        caps = super().declared()
+        caps.update(
+            auth=Capability(SUPPORTED, "the CLI's own login; the kernel never reads it"),
+            model_discovery=Capability(UNSUPPORTED, "the CLI has no command that lists models"),
+            model_selection=Capability(SUPPORTED, "--model; the answering model is read from modelUsage"),
+            reasoning=Capability(SUPPORTED, "--effort", EFFORTS),
+            resume=Capability(SUPPORTED, "--resume <session id>"),
+            streaming=Capability(SUPPORTED, "--output-format stream-json"),
+            tools=Capability(SUPPORTED, "--tools and --permission-mode plan for read-only runs"),
+            usage=Capability(SUPPORTED, "tokens and cost; cost is cumulative on a resumed session"),
+            quota=Capability(UNSUPPORTED, "no remaining-quota report; limits show up only as errors"),
+            context_limit=Capability(SUPPORTED, "contextWindow in modelUsage, after a run"),
+            unattended=Capability(SUPPORTED, "headless mode, -p"),
+        )
+        return caps
 
     def build_command(self, req: RunRequest) -> list[str]:
         cmd = [self.binary, "-p", req.prompt]
@@ -87,10 +107,25 @@ class ClaudeAdapter(Adapter):
             text=str(data.get("result") or ""),
             usage=usage,
             session_id=data.get("session_id"),
+            model=_main_model(data.get("modelUsage")),
             usage_raw={**u, "total_cost_usd": data.get("total_cost_usd")} if u or data.get("total_cost_usd") else None,
             error=None if ok else str(data.get("result") or data.get("subtype") or stderr)[:500],
             raw=stdout,
         )
+
+
+def _main_model(model_usage) -> str | None:
+    """The model that did the work. modelUsage also lists helper models (Haiku is always there), so pick the
+    entry with the largest cost and break ties by output tokens."""
+    if not isinstance(model_usage, dict) or not model_usage:
+        return None
+
+    def weight(item):
+        u = item[1] if isinstance(item[1], dict) else {}
+        cost = u.get("costUSD")
+        return (cost if isinstance(cost, (int, float)) else 0, as_int(u.get("outputTokens")) or 0)
+
+    return max(model_usage.items(), key=weight)[0]
 
 
 def _json_line(line: str) -> dict | None:

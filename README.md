@@ -167,6 +167,11 @@ The planning call is told to rely on those summaries and gets at most 6 tool tur
 limit (`max_turns`). Set `plan_max_turns = <1-100>` under a provider to change it. Only the Claude CLI enforces a
 turn limit today (`--max-turns`); for the other providers the summaries-first instruction is the only limit.
 
+### Provider capabilities
+
+`python -m agentforge providers capabilities [name] [--json] [--discover]` shows what each provider supports.
+The status table and the provider caveats are in [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
 ### MCP server
 
 `python -m agentforge mcp serve` lets the Claude Code or Codex chat call the Kernel. The full setup and usage guide,

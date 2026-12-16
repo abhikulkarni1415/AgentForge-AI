@@ -9,7 +9,9 @@ import urllib.error
 import urllib.request
 
 from ..usage import Usage, from_openai_style
+from . import contract as _contract
 from .base import Adapter, RunRequest, RunResult, classify
+from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
 class OpenAICompatAdapter(Adapter):
@@ -25,6 +27,39 @@ class OpenAICompatAdapter(Adapter):
 
     def available(self) -> bool:
         return bool(os.environ.get(self._cfg("api_key_env", "FREELLMAPI_KEY")))
+
+    def health(self) -> dict:
+        # Only the variable's NAME is reported, never its value.
+        name = self._cfg("api_key_env", "FREELLMAPI_KEY")
+        ok = self.available()
+        return {"available": ok, "detail": f"{name} is set" if ok else f"{name} is not set"}
+
+    def declared(self) -> dict[str, Capability]:
+        caps = super().declared()
+        caps.update(
+            auth=Capability(SUPPORTED, "API key from the environment variable named by api_key_env"),
+            model_discovery=Capability(UNVERIFIED, "GET {base_url}/models, if the server offers it"),
+            model_selection=Capability(
+                SUPPORTED,
+                "the model field; with model 'auto' the server routes, the reported model is X-Routed-Via when present",
+            ),
+            reasoning=Capability(UNSUPPORTED),
+            resume=Capability(UNSUPPORTED, "stateless chat completions"),
+            streaming=Capability(SUPPORTED, "server-sent events"),
+            tools=Capability(UNSUPPORTED, "text only; it cannot edit files"),
+            usage=Capability(SUPPORTED, "only when the server returns usage; otherwise it stays None"),
+            quota=Capability(UNSUPPORTED, "HTTP 429 shows up only as an error"),
+            context_limit=Capability(UNVERIFIED),
+            cancellation=Capability(SUPPORTED, "the request timeout abandons the call; the server may still finish"),
+            unattended=Capability(SUPPORTED, "plain HTTP API"),
+        )
+        return caps
+
+    def discover_models(self) -> list[ModelInfo]:
+        base = self._cfg("base_url", "http://localhost:3001/v1").rstrip("/")
+        key = os.environ.get(self._cfg("api_key_env", "FREELLMAPI_KEY"), "")
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        return _contract.parse_openai_models(_contract.http_get_json(f"{base}/models", headers=headers))
 
     def run(self, req: RunRequest) -> RunResult:
         base = self._cfg("base_url", "http://localhost:3001/v1").rstrip("/")

@@ -5,13 +5,41 @@ from __future__ import annotations
 import json
 
 from ..usage import Usage, as_int
+from . import contract as _contract
 from .base import Adapter, RunRequest, RunResult
+from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability, ModelInfo
 
 
 class AntigravityAdapter(Adapter):
     name = "agy"
     binary = "agy"
     capabilities = {"edit": True, "resume": True, "usage": True, "cost": False}
+
+    def declared(self) -> dict[str, Capability]:
+        caps = super().declared()
+        caps.update(
+            auth=Capability(SUPPORTED, "the CLI's own login; the kernel never reads it"),
+            model_discovery=Capability(SUPPORTED, "agy models"),
+            model_selection=Capability(SUPPORTED, "--model"),
+            reasoning=Capability(UNSUPPORTED, "no effort flag; the reasoning level is part of the model id"),
+            resume=Capability(SUPPORTED, "--conversation <id>"),
+            streaming=Capability(UNSUPPORTED, "--output-format json returns one reply at the end"),
+            tools=Capability(
+                UNSUPPORTED,
+                "the kernel cannot restrict tools: read_only is NOT enforced; agy's own permissions.allow applies",
+            ),
+            usage=Capability(UNVERIFIED, "usage field names are undocumented; unknown usage stays None"),
+            quota=Capability(UNVERIFIED),
+            context_limit=Capability(UNVERIFIED),
+            unattended=Capability(
+                UNVERIFIED,
+                "the Antigravity terms are unclear about automated use; needs owner approval (see docs/PROVIDERS.md)",
+            ),
+        )
+        return caps
+
+    def discover_models(self) -> list[ModelInfo]:
+        return _contract.parse_agy_models(_contract.run_command([self.binary, "models"]))
 
     def build_command(self, req: RunRequest) -> list[str]:
         cmd = [self.binary, "-p", req.prompt, "--output-format", "json"]

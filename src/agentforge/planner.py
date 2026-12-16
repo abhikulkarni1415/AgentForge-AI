@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import router
 from .adapters import RunRequest
+from .adapters.contract import note_substitution
 from .multirepo import MultiSpec
 from .spec import SpecError, TaskSpec
 
@@ -202,6 +203,7 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
         usage_raw=res.usage_raw,
         **adapters[provider].accounting(),
     )
+    note_substitution(ledger, record.id, provider, req.model, res.model)
     if not res.ok:
         ledger.finish_step(sid, "failed", detail=res.error)
         ledger.update_task(record.id, status="paused" if res.error_kind in ("quota", "auth", "timeout") else "failed")

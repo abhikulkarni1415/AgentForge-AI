@@ -10,6 +10,7 @@ from pathlib import Path
 from . import gates as G
 from . import router
 from .adapters import RunRequest
+from .adapters.contract import note_substitution
 from .handoff import build_handoff
 from .ledger import Ledger
 from .workspace import Workspace, out_of_scope
@@ -185,6 +186,7 @@ class Runner:
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
             **self.adapters[provider].accounting(),
         )
+        note_substitution(self.ledger, spec.id, provider, req.model, res.model)
         return res, sid
 
     def _gates(self, spec, ws, base, attempt):
