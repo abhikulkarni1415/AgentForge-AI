@@ -162,6 +162,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(file_id UNINDEXED, line_sta
 
 
 def blob_hash(data: bytes) -> str:
+    """Git's object id for these exact bytes (as `git hash-object --no-filters`). Working-tree bytes are hashed, so
+    with core.autocrlf it can differ from the committed blob id; it is only compared with other blob_hash values."""
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git's object id, not security
 
 

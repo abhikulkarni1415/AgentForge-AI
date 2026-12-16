@@ -8,7 +8,8 @@ Retrieved snippets feed only what Nexora composes: prompts and handoffs for CLI 
 API-style adapters. Nexora does not control what a CLI agent reads by itself.
 
 ## Index
-- Metadata per file: worktree, path, git blob hash, size, mtime, language, analysis level, status, HEAD at index time,
+- Metadata per file: worktree, path, blob hash of the working-tree bytes (`git hash-object --no-filters`; with
+  `core.autocrlf` it can differ from the committed blob id, which is never compared), size, mtime, language, analysis level, status, HEAD at index time,
   index time. Symbols (name, kind, parent, line range) and references (imports). Text chunks of 40 lines in FTS5.
 - Meta: `index_version`, `parser_version`; a version change rebuilds the index.
 - Incremental: stat check first; blob hash on change; additions, modifications, deletions (also uncommitted),

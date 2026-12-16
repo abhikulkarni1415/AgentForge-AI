@@ -18,7 +18,10 @@ def touch_later(path):
 
 def test_blob_hash_matches_git(repo):
     data = (repo / "src" / "calc.py").read_bytes()
-    out = subprocess.run(["git", "hash-object", "src/calc.py"], cwd=repo, capture_output=True, text=True).stdout
+    # --no-filters: hash the bytes as they are on disk. Without it, core.autocrlf=true (common on Windows) makes git
+    # hash the LF-normalized content, while the index deliberately hashes the working-tree bytes.
+    cmd = ["git", "hash-object", "--no-filters", "src/calc.py"]
+    out = subprocess.run(cmd, cwd=repo, capture_output=True, text=True).stdout
     assert blob_hash(data) == out.strip()
 
 
