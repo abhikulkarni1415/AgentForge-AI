@@ -250,3 +250,19 @@ pytest -q; if ($?) { ruff check src tests }; if ($?) { ruff format --check src t
 ```
 
 Architecture and decisions: see the AgentForge bootstrap-first Core Engine architecture proposal.
+
+## Nexora M3 (knowledge core)
+
+M3 adds a versioned knowledge graph, GraphRAG retrieval, evidence-backed impact analysis, cross-repo links, an agent
+registry, bounded collaboration, skills, workflows with approvals and checkpoints, connectors, domain plugins and
+knowledge lifecycle tools. The core stays stdlib only, and none of these commands calls a model.
+Start at [docs/m3/ARCHITECTURE.md](docs/m3/ARCHITECTURE.md). Acceptance is in
+[docs/m3/M3_ACCEPTANCE.md](docs/m3/M3_ACCEPTANCE.md) and the M4 handoff in [docs/M4_HANDOFF.md](docs/M4_HANDOFF.md).
+
+```powershell
+python -m agentforge graph update
+python -m agentforge graph query "which tests cover order_total?"
+python -m agentforge impact fetch_orders
+python -m agentforge plan "fix the bug in discount"
+python -m agentforge m3-eval
+```
