@@ -103,7 +103,13 @@ def cmd_run(args) -> int:
     if args.tag:
         spec.tags = sorted(set(spec.tags) | set(args.tag))
     cfg, led = _open(root)
-    out = Runner(cfg, led, build_adapters(cfg)).run(spec)
+    adapters = build_adapters(cfg)
+    from .pipeline import Pipeline, features
+
+    pipe = Pipeline(cfg, adapters, led, root) if features(cfg)["enabled"] else None
+    out = Runner(cfg, led, adapters, context_fn=pipe.task_context if pipe else None).run(spec)
+    if pipe is not None:
+        pipe.record_task_outcome(spec, out)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
 

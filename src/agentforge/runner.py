@@ -29,10 +29,12 @@ class Outcome:
 
 
 class Runner:
-    def __init__(self, config, ledger: Ledger, adapters: dict):
+    def __init__(self, config, ledger: Ledger, adapters: dict, context_fn=None):
         self.config = config
         self.ledger = ledger
         self.adapters = adapters
+        # M2: optional extra context for the author prompt (pipeline.task_context). None keeps M1 behaviour.
+        self.context_fn = context_fn
 
     # ---------------------------------------------------------------- entry points
     def run(self, spec) -> Outcome:
@@ -269,6 +271,10 @@ class Runner:
             "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
             "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
         ]
+        if self.context_fn is not None:
+            extra = self.context_fn(spec)
+            if extra:
+                parts.append(extra)
         if feedback:
             parts.append("Feedback from the previous attempt:\n" + feedback[:6000])
         parts.append(

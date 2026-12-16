@@ -353,6 +353,49 @@ def cmd_memory(args) -> int:
     return 0
 
 
+# --- ask and runtime (Phases 11 and 12) ---
+
+
+def cmd_ask(args) -> int:
+    from dataclasses import asdict
+
+    from .ledger import Ledger
+    from .pipeline import Pipeline
+
+    root = _root(args)
+    cfg = Config.load(root)
+    prompt = sys.stdin.read() if args.prompt == ["-"] else " ".join(args.prompt)
+    pipe = Pipeline(cfg, build_adapters(cfg), Ledger(cfg.db_path), root)
+    rep = pipe.ask(
+        prompt,
+        provider=args.provider,
+        model=args.model,
+        mode=args.mode,
+        session=args.session,
+        allow_paid=args.allow_paid,
+    )
+    if args.json:
+        _print_json(asdict(rep))
+    else:
+        if rep.text:
+            print(rep.text)
+        if rep.error:
+            print(f"error: {rep.error}", file=sys.stderr)
+        print(f"[nexora] {rep.summary()}", file=sys.stderr)
+        if args.explain:
+            for line in rep.route:
+                print(f"  - {line}", file=sys.stderr)
+    return 0 if rep.ok else 1
+
+
+def cmd_runtime(args) -> int:
+    from .pipeline import features, runtime_info
+
+    cfg = Config.load(_root(args))
+    _print_json(runtime_info() | {"m2_features": features(cfg)})
+    return 0
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -421,3 +464,15 @@ def register(sub) -> None:
     me.add_argument("--older-than-days", type=float)
     me.add_argument("--data-class", default="subscription")
     me.set_defaults(fn=cmd_memory)
+    a = sub.add_parser("ask", help="one read-only request through the M2 pipeline (routing, context, memory, cache)")
+    a.add_argument("prompt", nargs="+", help="the request, or - for stdin")
+    a.add_argument("--provider")
+    a.add_argument("--model")
+    a.add_argument("--mode", default="auto", choices=["auto", "eco", "fast", "balanced", "deep", "manual"])
+    a.add_argument("--session", default="default")
+    a.add_argument("--allow-paid", action="store_true")
+    a.add_argument("--explain", action="store_true", help="print the routing reasons")
+    a.add_argument("--json", action="store_true")
+    a.set_defaults(fn=cmd_ask)
+    rt = sub.add_parser("runtime", help="which Nexora runtime is running (version, commit, M2 stages)")
+    rt.set_defaults(fn=cmd_runtime)
