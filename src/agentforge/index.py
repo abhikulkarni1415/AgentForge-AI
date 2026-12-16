@@ -253,13 +253,27 @@ class Index:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.policy = policy or Policy()
-        self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.recovered = False
+        try:
+            self._open()
+        except sqlite3.DatabaseError:
+            # A corrupted index is only a cache: keep the bad file for inspection and start a fresh one.
+            self.db.close()
+            self.path.replace(self.path.with_name(self.path.name + f".corrupt-{int(time.time())}"))
+            for extra in ("-wal", "-shm"):
+                Path(str(self.path) + extra).unlink(missing_ok=True)
+            self._open()
+            self.recovered = True
         ver = self.db.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
         if ver is not None and int(ver[0]) != INDEX_VERSION:
             self.clear()
         self._set_meta()
+
+    def _open(self) -> None:
+        self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.db.execute("SELECT COUNT(*) FROM files").fetchone()
 
     @classmethod
     def for_config(cls, config) -> "Index":

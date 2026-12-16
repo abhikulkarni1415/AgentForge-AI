@@ -204,7 +204,7 @@ def route(
             expl.append("skipped " + "; ".join(skipped))
         names = kept
         if not names:
-            reason = f"no eligible provider for role '{role}'"
+            reason = f"no eligible provider for role '{role}'" + (f" ({'; '.join(skipped)})" if skipped else "")
             return Decision(None, None, None, eff_mode, sig, expl, reason)
         names, note = _history_order(names, history, task_class)
         if note:

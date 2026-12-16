@@ -102,12 +102,14 @@ class Report:
 
 
 class Pipeline:
-    def __init__(self, config, adapters, ledger, root: Path | None = None):
+    def __init__(self, config, adapters, ledger, root: Path | None = None, overrides: dict | None = None):
         self.config = config
         self.adapters = adapters
         self.ledger = ledger
         self.root = Path(root or config.root).resolve()
         self.f = features(config)
+        if overrides:  # evaluation arms switch stages on or off explicitly
+            self.f.update({k: bool(v) for k, v in overrides.items() if k in self.f})
         try:
             self.registry = Registry.load(config.state_dir)
             self.registry.sync(config, adapters)

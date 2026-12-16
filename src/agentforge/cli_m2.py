@@ -396,6 +396,47 @@ def cmd_runtime(args) -> int:
     return 0
 
 
+# --- evaluation (Phases 13 and 14) ---
+
+
+def cmd_eval(args) -> int:
+    import time as _time
+
+    from .benchmark import adapter_kind
+    from .evaluation import live_eval, load_tasks, offline_eval, summarize
+    from .ledger import Ledger
+    from .pipeline import Pipeline
+
+    root = _root(args)
+    cfg = Config.load(root)
+    out_dir = cfg.state_dir / "eval"
+    if args.action == "report":
+        results = []
+        for f in sorted(out_dir.glob("live-*.json")):
+            results += json.loads(f.read_text(encoding="utf-8"))["results"]
+        _print_json(summarize(results, lambda p: adapter_kind(p, cfg)))
+        return 0
+    if not args.tasks:
+        sys.exit(f"error: `eval {args.action}` needs a tasks file")
+    try:
+        tasks = load_tasks(Path(args.tasks))
+    except (OSError, ValueError, KeyError) as exc:
+        sys.exit(f"error: {exc}")
+    led = Ledger(cfg.db_path)
+    if args.action == "offline":
+        tp = Path(args.tasks).resolve()
+        excl = [tp.relative_to(root).as_posix()] if tp.is_relative_to(root) else []
+        _print_json(offline_eval(root, tasks, cfg.state_dir, led, exclude=excl))
+        return 0
+    adapters = build_adapters(cfg)
+    res = live_eval(lambda ov: Pipeline(cfg, adapters, led, root, overrides=ov), tasks, args.arm, args.max_calls)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"live-{args.arm}-{_time.strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_text(json.dumps(res, indent=2), encoding="utf-8")
+    print(f"{res['calls']} calls; results in {path}")
+    return 0
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -476,3 +517,9 @@ def register(sub) -> None:
     a.set_defaults(fn=cmd_ask)
     rt = sub.add_parser("runtime", help="which Nexora runtime is running (version, commit, M2 stages)")
     rt.set_defaults(fn=cmd_runtime)
+    ev = sub.add_parser("eval", help="M2 evaluation: offline context reduction, live arms B-G, report")
+    ev.add_argument("action", choices=["offline", "live", "report"])
+    ev.add_argument("tasks", nargs="?", help="TOML file with [[task]] entries")
+    ev.add_argument("--arm", default="G", choices=["B", "C", "D", "E", "F", "G"])
+    ev.add_argument("--max-calls", type=int, default=10)
+    ev.set_defaults(fn=cmd_eval)
