@@ -266,3 +266,21 @@ python -m agentforge impact fetch_orders
 python -m agentforge plan "fix the bug in discount"
 python -m agentforge m3-eval
 ```
+
+## Nexora M4 (adaptive intelligence, human-governed)
+
+M4 records verified task experience (from the existing ledger), classifies outcomes and failures, and recommends
+better routing, retrieval, workflows and skills. Recommendations are explained and stay in shadow mode until the
+owner activates a versioned policy; improvement proposals follow a 15-stage lifecycle with owner approvals and
+independent review. Learning and scheduled jobs are off by default (`[m4] enabled = true` turns learning on). No
+model is trained, nothing is installed, and none of these commands calls a model.
+Start at [docs/m4/ARCHITECTURE.md](docs/m4/ARCHITECTURE.md); acceptance is in
+[docs/m4/M4_ACCEPTANCE.md](docs/m4/M4_ACCEPTANCE.md) and the status in [docs/M4_HANDOFF.md](docs/M4_HANDOFF.md).
+
+```powershell
+python -m agentforge learn sync
+python -m agentforge failures
+python -m agentforge recommend routing --task-class code:normal
+python -m agentforge adapt "fix the bug in discount"
+python -m agentforge m4-eval
+```

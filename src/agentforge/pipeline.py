@@ -73,7 +73,7 @@ def runtime_info() -> dict:
         "commit": commit,
         "editable_checkout": commit is not None,
         "python": sys.version.split()[0],
-        "milestones": ["M1", "M2", "M3"],
+        "milestones": ["M1", "M2", "M3", "M4"],
     }
 
 
