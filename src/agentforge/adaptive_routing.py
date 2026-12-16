@@ -1,8 +1,10 @@
 """Adaptive model intelligence (M4 Phase 5): evidence-based routing recommendations on top of M2 routing.
 
-Profiles are kept apart by provider, model version, reasoning level, task class, domain and billing mode, so runs
-under different conditions are never pooled. Only eligible experiences count (ledger-derived and verified, with
-owner feedback applied); unverified results are not evidence either way.
+`profiles()` keeps runs apart by provider, model version, reasoning level, task class, domain and billing
+mode, so runs under different conditions are never pooled there. Provider *ordering* (`recommend_provider`) compares
+providers within one task class across that provider's models and levels (the decision being made is which provider
+to ask); `recommend_effort` then compares levels within one provider. Only eligible experiences count
+(ledger-derived and verified, with owner feedback applied); unverified results are not evidence either way.
 
 How this reaches routing: `routing_policy.route()` (M2) already accepts a `history` that may reorder the eligible
 providers. `history_for_route()` builds it from experience, but only entries with enough decided outcomes and a
@@ -73,15 +75,24 @@ def recommend_provider(store, task_class: str, candidates: list[str], min_sample
             "fallback": True,
             "why": f"insufficient evidence for {', '.join(short)} (need {min_samples} decided outcomes each)",
         }
-    ranked = sorted(candidates, key=lambda c: -wilson(stats[c].successes, stats[c].n)[0])
-    if not better(stats[ranked[0]], stats[candidates[0]], min_samples) or ranked[0] == candidates[0]:
+    # Start from the configured order; a provider moves ahead of another only when it is clearly better than
+    # that provider (adjacent swaps), so any provider that ends up ahead of an earlier one has beaten it directly.
+    # This keeps the order valid after route() filters some providers out.
+    order = list(candidates)
+    passes = []
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(order) - 1):
+            a, b = order[i], order[i + 1]
+            if better(stats[b], stats[a], min_samples):
+                order[i], order[i + 1] = b, a
+                passes.append(f"{b} lower bound {wilson(stats[b].successes, stats[b].n)[0]:.2f} > "
+                              f"{a} rate {stats[a].successes / stats[a].n:.2f}")  # fmt: skip
+                changed = True
+    if order == candidates:
         return base | {"order": candidates, "fallback": True, "why": "no clear, statistically supported lead"}
-    return base | {
-        "order": ranked,
-        "fallback": False,
-        "why": f"{ranked[0]} lower bound {wilson(stats[ranked[0]].successes, stats[ranked[0]].n)[0]:.2f} > "
-        f"{candidates[0]} rate {stats[candidates[0]].successes / stats[candidates[0]].n:.2f}",
-    }
+    return base | {"order": order, "fallback": False, "why": "; ".join(dict.fromkeys(passes))}
 
 
 def history_for_route(store, task_class: str, candidates: list[str], min_samples: int = DEFAULT_MIN_SAMPLES):
@@ -89,13 +100,9 @@ def history_for_route(store, task_class: str, candidates: list[str], min_samples
     rec = recommend_provider(store, task_class, candidates, min_samples)
     if rec["fallback"]:
         return None, rec
-    # route() orders by success/runs; give it the Wilson lower bounds so it ranks exactly as recommended.
-    hist = {}
-    for c in candidates:
-        t = rec["evidence"][c]
-        lo = t["interval95"][0]
-        runs = max(t["decided"], 5)
-        hist[(c, task_class)] = {"runs": runs, "success": round(lo * runs, 6)}
+    # route() sorts by success/runs; strictly decreasing values make it keep exactly the recommended order
+    # (also among the providers that remain after its eligibility and data-sharing filters).
+    hist = {(c, task_class): {"runs": 1000, "success": 1000 - i} for i, c in enumerate(rec["order"])}
     return hist, rec
 
 

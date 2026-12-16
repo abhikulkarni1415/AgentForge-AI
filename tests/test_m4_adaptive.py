@@ -119,6 +119,9 @@ def test_retrieval_strategy_and_budget(store):
     assert ar.recommend_strategy(store, "code:normal")["strategy"] == "hybrid"
     seed(store, 10, 0, retrieval_strategy="graph", task_class="code:normal", context_chars=3000)
     seed(store, 3, 7, retrieval_strategy="lexical", task_class="code:normal", context_chars=9000)
+    early = ar.recommend_strategy(store, "code:normal")
+    assert early["strategy"] == "hybrid" and early["candidate"] == "graph"  # can't beat an unmeasured default
+    seed(store, 2, 8, retrieval_strategy="hybrid", task_class="code:normal")
     rec = ar.recommend_strategy(store, "code:normal")
     assert rec["strategy"] == "graph" and not rec["fallback"]
     assert ar.recommend_budget(store, "code:normal")["budget_chars"] == 9000

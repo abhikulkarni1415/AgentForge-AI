@@ -42,6 +42,19 @@ def _owner(args) -> str:
     return OWNER
 
 
+READ_ONLY = {"list", "show", "history", "status", "audit", "scan", "diff", "health"}
+
+
+def _module(cfg, name: str, action: str) -> bool:
+    """A switched-off module (or learning off) still answers read-only actions, nothing else."""
+    from .governance import module_on
+
+    if action in READ_ONLY or module_on(cfg, name):
+        return True
+    print(f"the {name} module is off (learning disabled or `learn module {name} off`)", file=sys.stderr)
+    return False
+
+
 def _done(led, obj) -> int:
     _out(obj)
     led.close()
@@ -129,6 +142,9 @@ def cmd_recommend(args) -> int:
     cfg, led, store = _ctx(args)
     tc = args.task_class
     k = args.kind
+    if not _module(cfg, {"profiles": "routing"}.get(k, k), "recommend"):
+        led.close()
+        return 2
     if k == "routing":
         cands = args.candidates.split(",") if args.candidates else cfg.routing.get("coding", [])
         res = rt.recommend_provider(store, tc, cands)
@@ -162,15 +178,16 @@ def cmd_policy(args) -> int:
         return _done(led, reg.history(args.args[0] if args.args else None))
     if a == "create":
         data = json.loads(Path(args.args[0]).read_text(encoding="utf-8"))
-        p = reg.create(data["type"], data["body"], data["source_evidence"], OWNER, data.get("id"))
-        return _done(led, reg.submit(p, OWNER).to_dict())
+        # drafted from the owner's file; the author is recorded apart from the approving owner
+        p = reg.create(data["type"], data["body"], data["source_evidence"], "owner-draft", data.get("id"))
+        return _done(led, reg.submit(p, "owner-draft").to_dict())
     if a == "show":
         return _done(led, reg.ref(args.args[0]).to_dict())
     if a == "validate":
         from .experiments import Experiments
 
         p = reg.ref(args.args[0])
-        res = Experiments(led, store, reg).validation_for(args.args[1])
+        res = Experiments(led, store, reg).validation_for(args.args[1], p)
         return _done(led, reg.validate(p, "experiment", res).to_dict())
     if a == "rollback":
         r = reg.rollback(args.args[0], _owner(args))
@@ -188,6 +205,9 @@ def cmd_experiment(args) -> int:
     from .policy_registry import PolicyRegistry
 
     cfg, led, store = _ctx(args)
+    if not _module(cfg, "experiments", args.action):
+        led.close()
+        return 2
     ex = Experiments(led, store, PolicyRegistry(led, store.project))
     if args.action == "create":
         data = json.loads(Path(args.args[0]).read_text(encoding="utf-8"))
@@ -198,6 +218,7 @@ def cmd_experiment(args) -> int:
             mode=data.get("mode", "offline"),
             criteria=data.get("criteria"),
             candidate_sources=data.get("candidate_sources"),
+            policy=data.get("policy"),
         )
         return _done(led, {k: x[k] for k in ("id", "kind", "mode", "criteria")} | {"heldout": len(x["heldout"])})
     if args.action == "run":
@@ -215,6 +236,9 @@ def cmd_evolve(args) -> int:
     from .policy_registry import PolicyRegistry
 
     cfg, led, store = _ctx(args)
+    if not _module(cfg, "evolution", args.action):
+        led.close()
+        return 2
     ev = Evolution(led, store.project, PolicyRegistry(led, store.project))
     a = args.action
     if a == "suggest":
@@ -247,6 +271,8 @@ def cmd_capabilities(args) -> int:
 
     cfg = Config.load(_root(args))
     a = args.action
+    if not _module(cfg, "capabilities", a):
+        return 2
     if a == "scan":
         _out(cl.scan(cfg))
     elif a == "diff":

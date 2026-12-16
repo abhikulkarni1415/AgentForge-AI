@@ -126,9 +126,16 @@ def evidence_from_ledger(ledger, task_id: str) -> dict:
     steps = [dict(s) for s in ledger.steps(task_id)]
     reviews = [s for s in steps if s["name"] == "review"]
     if reviews:
-        ev["review"] = "approve" if reviews[-1]["status"] == "done" else "request_changes"
-    if steps:
-        ev["process_ok"] = steps[-1]["status"] in ("done", "passed")
+        last = reviews[-1]
+        if last["status"] == "done":
+            ev["review"] = "approve"
+        elif str(last.get("detail") or "").lower().startswith("reviewer error"):
+            ev["review"] = "unavailable"  # an outage is not a verdict on the author's work
+        else:
+            ev["review"] = "request_changes"
+    work = [s for s in steps if s["name"] != "review"]  # review is judged separately (verdict or outage)
+    if work:
+        ev["process_ok"] = work[-1]["status"] in ("done", "passed")
     try:
         import json
 

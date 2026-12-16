@@ -89,9 +89,16 @@ def controls(config) -> dict:
     p = _path(config)
     if p.exists():
         try:
-            base |= json.loads(p.read_text(encoding="utf-8"))
-        except ValueError:
+            saved = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict):
+                raise ValueError("controls must be an object")
+        except (OSError, ValueError):
             base["learning"] = False  # a corrupted control file fails safe
+            return base
+        cfg_off = set(base["disabled_modules"])
+        base |= {k: v for k, v in saved.items() if k in ("learning", "frozen", "disabled_modules")}
+        base["learning"] = bool(base["learning"])
+        base["disabled_modules"] = sorted(cfg_off | set(saved.get("disabled_modules") or []))
     return base
 
 

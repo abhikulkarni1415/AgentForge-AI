@@ -59,7 +59,10 @@ def adaptive_history(config, ledger, request: str, candidates: list[str]) -> tup
 
         store = ExperienceStore.for_config(ledger, config)
         tc = f"{sig.intent}:{sig.complexity}"
-        hist, rec = history_for_route(store, tc, candidates, int(pol.body.get("min_samples", 5)))
+        from .learnstats import DEFAULT_MIN_SAMPLES
+
+        min_samples = max(DEFAULT_MIN_SAMPLES, int(pol.body.get("min_samples", DEFAULT_MIN_SAMPLES)))
+        hist, rec = history_for_route(store, tc, candidates, min_samples)
         if hist is None:
             return None, f"adaptive routing ({pol.ref}): {rec.get('why', 'fallback')}; M2 order kept"
         return hist, f"adaptive routing ({pol.ref}): {rec['why']}"

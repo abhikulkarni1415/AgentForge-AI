@@ -43,6 +43,7 @@ PERMANENT = frozenset(
 )
 TRANSIENT = frozenset({"provider_timeout", "rate_limit", "connector_failure", "tool_failure"})
 REPEAT_LIMIT = 3
+ELIGIBLE = " AND provenance='ledger' AND verification='verified'"  # manual or unverified rows never count
 FORBIDDEN_ACTIONS = frozenset(
     {"grant_permission", "disable_security", "skip_review", "skip_approval", "allow_paid", "share_data", "bypass"}
 )
@@ -113,6 +114,8 @@ class Failure:
 def normalize(text: str) -> str:
     t = (text or "").lower()
     t = re.sub(r"(?:[a-z]:)?[\\/][\w./\\-]+", "<path>", t)
+    t = re.sub(r"\b[\w.-]+(?:[\\/][\w.-]+)+", "<path>", t)
+    t = re.sub(r"\b[\w-]+\.(?:py|js|ts|tsx|jsx|go|java|rs|rb|cs|cpp|c|h|md|toml|json|ya?ml|sql)\b", "<file>", t)
     t = re.sub(r"\b0x[0-9a-f]+\b|\b[0-9a-f]{7,40}\b", "<hex>", t)
     t = re.sub(r"\d+(\.\d+)?", "<n>", t)
     t = re.sub(r"(['\"]).*?\1", "<str>", t)
@@ -192,7 +195,8 @@ class FailureIntel:
 
     def occurrences(self, fp: str) -> int:
         return self.store.db.execute(
-            "SELECT COUNT(*) FROM m4_experiences WHERE project=? AND failure_fingerprint=?", (self.store.project, fp)
+            "SELECT COUNT(*) FROM m4_experiences WHERE project=? AND failure_fingerprint=?" + ELIGIBLE,
+            (self.store.project, fp),
         ).fetchone()[0]
 
     def advise(self, text: str, evidence: dict | None = None, attempts_so_far: int = 0) -> Advice:
@@ -202,7 +206,9 @@ class FailureIntel:
     def report(self, min_count: int = 2) -> list[dict]:
         rows = self.store.db.execute(
             "SELECT failure_category c, failure_fingerprint fp, COUNT(*) n, GROUP_CONCAT(id) ids, MAX(created) last "
-            "FROM m4_experiences WHERE project=? AND failure_fingerprint IS NOT NULL GROUP BY fp HAVING n>=? "
+            "FROM m4_experiences WHERE project=? AND failure_fingerprint IS NOT NULL"
+            + ELIGIBLE
+            + " GROUP BY fp HAVING n>=? "
             "ORDER BY n DESC",
             (self.store.project, min_count),
         )

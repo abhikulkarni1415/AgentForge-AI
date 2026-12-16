@@ -149,7 +149,7 @@ class ExperienceStore:
         old = self.db.execute(
             "SELECT id, created FROM m4_experiences WHERE project=? AND source_key=?", (self.project, exp.source_key)
         ).fetchone()
-        exp.id = old["id"] if old else (exp.id or "exp-" + uuid.uuid4().hex[:12])
+        exp.id = old["id"] if old else "exp-" + uuid.uuid4().hex[:12]  # ids are never caller-chosen
         exp.created = old["created"] if old else (exp.created or time.time())
         cols = ["id", "schema_version", "project", "repo", "task_id", "source_key", *COLUMNS, "provenance"]
         cols += ["verification", "body", "created"]
@@ -319,7 +319,7 @@ def from_task(ledger, config, task_id: str, **context) -> Experience:
     ev.update(context.pop("outcome_evidence", None) or {})
     verdict = evaluate(ev)
     errors = " ".join(str(s.get("detail") or "") for s in steps if s["status"] not in ("done", "passed"))
-    fail = classify_failure(errors, ev) if verdict.outcome not in ("verified_success", "successful_execution") else None
+    fail = classify_failure(errors, ev) if verdict.success is False else None  # only real failures are classified
     exp = Experience(
         project=project_scope(config),
         source_key=f"task:{task_id}",

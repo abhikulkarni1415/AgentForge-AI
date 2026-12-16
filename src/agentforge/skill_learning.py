@@ -122,7 +122,12 @@ def check_proposal(p: SkillProposal, store, engine: SkillEngine | None = None, a
             continue
         if e.provenance != "ledger" or e.verification != "verified":
             errs.append(f"source {eid} is not a verified ledger experience")
+    meta = [p.skill, p.version, p.description, p.intended_benefit, *p.triggers, *p.required_permissions]
+    if any("\n" in str(v) or "\r" in str(v) or "---" in str(v) or ":" in str(v) for v in meta if v):
+        errs.append("front-matter fields can't contain newlines, ':' or '---'")
     text = p.changed_instructions or ""
+    if text.lstrip().startswith("---"):
+        errs.append("instructions can't start with a front-matter block")
     if _SHELL.search(text):
         errs.append("instructions contain shell commands; skills describe steps, they don't run commands")
     if INJECTION.search(text):
@@ -138,13 +143,21 @@ def check_proposal(p: SkillProposal, store, engine: SkillEngine | None = None, a
 
 
 def manifest_text(p: SkillProposal) -> str:
-    tools = ", ".join(p.required_permissions) or "read"
-    trig = ", ".join(p.triggers)
+    def one(v) -> str:
+        v = str(v)
+        if any(c in v for c in "\r\n:") or "---" in v:
+            raise ValueError("front-matter values can't contain newlines, ':' or '---'")
+        return v
+
+    tools = ", ".join(one(x) for x in p.required_permissions) or "read"
+    trig = ", ".join(one(x) for x in p.triggers)
+    desc = one(p.description or p.intended_benefit)
+    body = p.changed_instructions
+    if body.lstrip().startswith("---"):
+        raise ValueError("instructions can't start with a front-matter block")
     return (
-        f"---\nname: {p.skill}\nversion: {p.version}\ndescription: {p.description or p.intended_benefit}\n"
-        f"status: disabled\ntools: {tools}\n"
-        + (f"triggers: {trig}\n" if trig else "")
-        + f"---\n{p.changed_instructions}\n"
+        f"---\nname: {one(p.skill)}\nversion: {one(p.version)}\ndescription: {desc}\n"
+        f"status: disabled\ntools: {tools}\n" + (f"triggers: {trig}\n" if trig else "") + f"---\n{body}\n"
     )
 
 
@@ -159,7 +172,8 @@ def apply_approved(p: SkillProposal, state_dir: Path, actor: str) -> dict:
         backup.write_text(dest.read_text(encoding="utf-8"), encoding="utf-8")
     dest.parent.mkdir(parents=True, exist_ok=True)
     text = manifest_text(p)
-    parse_manifest(text, p.skill)  # must parse with the M3 engine
+    if parse_manifest(text, p.skill).status != "disabled":  # must parse with the M3 engine, and stay disabled
+        raise ValueError("the generated manifest would not be disabled")
     dest.write_text(text, encoding="utf-8")
     p.status = "applied"
     return {"path": str(dest), "backup": str(backup) if backup else None, "status": "disabled until owner enables"}

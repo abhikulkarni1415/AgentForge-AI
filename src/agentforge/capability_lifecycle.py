@@ -227,24 +227,42 @@ def rollback(config, actor: str) -> dict:
     """Undo the last activate/retire by restoring the recorded previous state."""
     if actor != "owner":
         raise CapabilityError("only the owner can roll back a capability change")
-    h = [r for r in history(config) if r["action"] in ("activate", "retire")]
+    hist = history(config)
+    done = {r.get("of") for r in hist if r["action"] == "rollback"}
+    h = [(i, r) for i, r in enumerate(hist) if r["action"] in ("activate", "retire") and i not in done]
     if not h:
-        raise CapabilityError("no capability change to roll back")
-    last = h[-1]
+        raise CapabilityError("no capability change left to roll back")
+    idx, last = h[-1]
     prev = last.get("previous") or {}
-    if last["kind"] == "model":
-        from .registry import Registry
+    _restore(config, last["kind"], last["id"], prev)
+    _log(config, {"action": "rollback", "of": idx, "kind": last["kind"], "id": last["id"], "restored": prev})
+    return {"rolled_back": f"{last['kind']}:{last['id']}", "restored": prev}
 
-        reg = Registry.load(config.state_dir)
-        prov, _, mid = last["id"].partition("/")
+
+def _restore(config, kind: str, ident: str, prev: dict) -> None:
+    """Put back the exact recorded state (not just on/off)."""
+    from .agents import AgentRegistry
+    from .connectors import ConnectorHub
+    from .registry import Registry
+    from .skill_engine import SkillEngine
+
+    sd = config.state_dir
+    if kind == "model":
+        reg = Registry.load(sd)
+        prov, _, mid = ident.partition("/")
         rec = reg.get(prov, mid)
+        if rec is None:
+            raise CapabilityError(f"model {ident} is no longer in the registry; nothing to restore")
         rec.enabled, rec.lifecycle = bool(prev.get("enabled")), prev.get("lifecycle", rec.lifecycle)
         reg.save()
+    elif kind == "skill" and prev.get("status"):
+        SkillEngine(sd).set_status(ident, prev["status"])
+    elif kind == "agent" and prev.get("status"):
+        AgentRegistry.load(sd).set_status(ident, prev["status"])
+    elif kind == "connector" and "enabled" in prev:
+        ConnectorHub.from_config(config).set_enabled(ident, bool(prev["enabled"]))
     else:
-        was_on = prev.get("enabled", prev.get("status") == "active")
-        _set(config, last["kind"], last["id"], bool(was_on))
-    _log(config, {"action": "rollback", "kind": last["kind"], "id": last["id"], "restored": prev})
-    return {"rolled_back": f"{last['kind']}:{last['id']}", "restored": prev}
+        raise CapabilityError(f"no recorded previous state for {kind}:{ident}")
 
 
 def health(config) -> dict:

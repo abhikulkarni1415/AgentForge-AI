@@ -13,7 +13,9 @@ An experiment compares a baseline policy with a candidate policy on a fixed set 
 - Live: refused unless `live_approved` was recorded by the owner (a live run calls providers and spends budget).
 - Decision: the candidate passes only when both arms have at least `min_samples` matched outcomes, the candidate's
   Wilson lower bound beats the baseline rate by `min_delta`, and it has no more security failures. These criteria
-  are stored with the experiment (owner-approved values) and can't change after creation.
+  are stored with the experiment and can't change after creation. Callers may tighten them but never loosen
+  them below the defaults (`clamp`). An experiment linked to a policy (`policy=`) uses that policy's
+  `source_evidence` for the contamination check, and only that experiment can validate it.
 
 Cache reuse is not part of replay (no provider calls are made), so cached answers can't contaminate results.
 """
@@ -32,7 +34,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS m4_experiments(
   id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, baseline TEXT NOT NULL, candidate TEXT NOT NULL,
   dataset TEXT NOT NULL, heldout TEXT NOT NULL, criteria TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
-  results TEXT, created REAL NOT NULL, live_approved TEXT);
+  results TEXT, created REAL NOT NULL, live_approved TEXT, policy TEXT);
 """
 MODES = ("offline", "shadow", "live")
 DEFAULT_CRITERIA = {"min_samples": DEFAULT_MIN_SAMPLES, "min_delta": 0.05, "max_security_failures_delta": 0}
@@ -40,6 +42,15 @@ DEFAULT_CRITERIA = {"min_samples": DEFAULT_MIN_SAMPLES, "min_delta": 0.05, "max_
 
 class ExperimentError(ValueError):
     pass
+
+
+def clamp(criteria: dict | None) -> dict:
+    """Callers may tighten the acceptance criteria, never loosen them below the defaults."""
+    c = dict(DEFAULT_CRITERIA) | dict(criteria or {})
+    c["min_samples"] = max(DEFAULT_CRITERIA["min_samples"], int(c["min_samples"]))
+    c["min_delta"] = max(DEFAULT_CRITERIA["min_delta"], float(c["min_delta"]))
+    c["max_security_failures_delta"] = 0
+    return c
 
 
 def split(ids: list[str], salt: str, heldout_fraction: float = 0.3) -> tuple[list[str], list[str]]:
@@ -90,21 +101,30 @@ class Experiments:
         heldout_fraction: float = 0.3,
         candidate_sources: list | None = None,
         benchmark_ids: list | None = None,
+        policy: str | None = None,
     ) -> dict:
         if mode not in MODES:
             raise ExperimentError(f"mode must be one of {', '.join(MODES)}")
+        sources = set(candidate_sources or [])
+        if policy:
+            if self.policies is None:
+                raise ExperimentError("linking an experiment to a policy needs the policy registry")
+            pol = self.policies.ref(policy)
+            if pol.type != kind:
+                raise ExperimentError(f"policy {pol.ref} is {pol.type}, not {kind}")
+            sources |= set(pol.source_evidence)
         eid = "expt-" + uuid.uuid4().hex[:10]
         bench = set(benchmark_ids or [])
         ids = [e.id for e in self.store.eligible() if e.id not in bench]
         _, held = split(ids, eid, heldout_fraction)
         if bench:
             held = sorted(set(held) | bench)
-        leak = sorted(set(candidate_sources or []) & set(held))
+        leak = sorted(sources & set(held))
         if leak:
             raise ExperimentError(f"contamination: candidate was built from held-out experiences {leak[:5]}")
-        crit = DEFAULT_CRITERIA | (criteria or {})
+        crit = clamp(criteria)
         self.db.execute(
-            "INSERT INTO m4_experiments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO m4_experiments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 eid,
                 self.store.project,
@@ -119,6 +139,7 @@ class Experiments:
                 None,
                 time.time(),
                 None,
+                policy,
             ),
         )
         return self.get(eid)
@@ -139,7 +160,11 @@ class Experiments:
     def approve_live(self, eid: str, actor: str) -> None:
         if actor != "owner":
             raise ExperimentError("only the owner can approve a live experiment")
-        self.db.execute("UPDATE m4_experiments SET live_approved=? WHERE id=?", (json.dumps({"by": actor}), eid))
+        self.get(eid)  # must exist in this project
+        self.db.execute(
+            "UPDATE m4_experiments SET live_approved=? WHERE id=? AND scope=?",
+            (json.dumps({"by": actor}), eid, self.store.project),
+        )
 
     def run(self, eid: str) -> dict:
         x = self.get(eid)
@@ -202,9 +227,11 @@ class Experiments:
         f = choice_field(kind)
         return {"field": f, "candidate_choice": rule_policy(candidate, f)(exp), "applied": False}
 
-    def validation_for(self, eid: str) -> dict:
-        """A validation result for PolicyRegistry.validate()."""
+    def validation_for(self, eid: str, policy=None) -> dict:
+        """A validation result for PolicyRegistry.validate(); with `policy`, the experiment must be about it."""
         x = self.get(eid)
         if not x["results"]:
             raise ExperimentError("run the experiment first")
+        if policy is not None and (x["kind"] != policy.type or x.get("policy") != policy.ref):
+            raise ExperimentError(f"experiment {eid} was not run for policy {policy.ref}")
         return {"passed": bool(x["results"]["passed"]), "evidence": eid, "reasons": x["results"]["reasons"]}

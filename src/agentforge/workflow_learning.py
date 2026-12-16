@@ -52,14 +52,25 @@ def check_change(old: Workflow, new: Workflow, agents=None, skills=None) -> list
         if n is None:
             errs.append(f"removes required step {s.id!r} ({s.type})")
             continue
-        if n.type != s.type or (s.tool and n.tool != s.tool) or (s.skill and n.skill != s.skill):
+        if (
+            n.type != s.type
+            or (s.tool and n.tool != s.tool)
+            or (s.skill and n.skill != s.skill)
+            or (s.agent and n.agent != s.agent)
+        ):
             errs.append(f"changes required step {s.id!r}")
         if s.protected and not n.protected:
             errs.append(f"un-protects step {s.id!r}")
-        if s.type == "approval" and not s.when and n.when:
-            errs.append(f"makes approval {s.id!r} conditional")
-        if set(s.needs) - set(n.needs) and s.type in ("approval", "validate"):
+        if n.when and n.when != s.when:
+            errs.append(f"makes required step {s.id!r} conditional")
+        if set(s.needs) - set(n.needs):
             errs.append(f"drops dependencies of required step {s.id!r}")
+    required_ids = {s.id for s in old.steps if _required(s)}
+    for s in old.steps:  # a step that waited for a required step must keep waiting for it
+        n = by_new.get(s.id)
+        lost = (set(s.needs) & required_ids) - set(n.needs) if n else set()
+        if n is not None and lost and not _required(s):
+            errs.append(f"step {s.id!r} no longer waits for required step(s) {sorted(lost)}")
     old_ver = tuple(int(x) for x in old.version.split(".") if x.isdigit())
     new_ver = tuple(int(x) for x in new.version.split(".") if x.isdigit())
     if new_ver <= old_ver:

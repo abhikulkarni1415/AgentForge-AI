@@ -112,9 +112,11 @@ def run_eval(base: Path | None = None) -> dict:
         pol = reg.create("model_routing", {"use_experience": True}, ["profiles:code:normal"], "nexora")
         reg.submit(pol, "nexora")
         ex = Experiments(led, store, reg)
-        x = ex.create("model_routing", {"default": "author"}, {"default": "second"}, heldout_fraction=1.0)
+        x = ex.create(
+            "model_routing", {"default": "author"}, {"default": "second"}, heldout_fraction=1.0, policy=pol.ref
+        )
         res = ex.run(x["id"])
-        reg.validate(pol, "experiment", ex.validation_for(x["id"]))
+        reg.validate(pol, "experiment", ex.validation_for(x["id"], pol))
         reg.approve(pol, "owner")
         reg.activate(pol, "owner")
         hist1, note1 = adaptive_history(cfg, led, req, cands)
@@ -132,6 +134,10 @@ def run_eval(base: Path | None = None) -> dict:
             store.put(Experience(project=store.project, source_key=f"r-graph-{i}", task_class="code:normal",
                                  retrieval_strategy="graph", outcome="verified_success", verification="verified",
                                  context_chars=2500))  # fmt: skip
+        for i in range(6):
+            store.put(Experience(project=store.project, source_key=f"r-hybrid-{i}", task_class="code:normal",
+                                 retrieval_strategy="hybrid", outcome="verified_success" if i < 2 else "failed",
+                                 verification="verified", context_chars=6000))  # fmt: skip
         plan = adaptive_plan(cfg, led, req, root, use_m3=False)
         retr = [r for r in plan["recommendations"] if r["module"] == "retrieval"]
         check("retrieval_recommendation", retr and "graph" in retr[0]["what"] and not retr[0]["applied"],

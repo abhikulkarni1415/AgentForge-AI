@@ -74,7 +74,7 @@ def job_review_experiences(ctx) -> dict:
 def job_model_profiles(ctx) -> dict:
     from .adaptive_routing import profiles
 
-    ps = profiles(_store(ctx))
+    ps = profiles(_store(ctx))  # profiles read eligible rows only
     return {"profiles": len(ps), "sufficient": sum(1 for p in ps if p["sufficient"])}
 
 
@@ -132,7 +132,7 @@ def job_improvement_proposals(ctx) -> dict:
 
 def job_project_summary(ctx) -> dict:
     s = _store(ctx)
-    exps = s.list(limit=ctx["max_records"])
+    exps = s.list(limit=ctx["max_records"])  # every job reads at most max_records experiences
     by = {}
     for e in exps:
         by[e.outcome or "unknown"] = by.get(e.outcome or "unknown", 0) + 1
@@ -188,24 +188,36 @@ def status(config) -> dict:
 
 
 def run_due(config, ledger, now: float | None = None, jobs: dict | None = None) -> dict:
+    from .governance import module_on
+
     s = settings(config)
     if not s["enabled"]:
         return {"ran": [], "skipped": "scheduled learning is disabled ([m4.schedule] enabled = false)"}
+    if not module_on(config, "schedule"):
+        return {"ran": [], "skipped": "scheduled learning is disabled (learning or the schedule module is off)"}
     jobs = jobs or JOBS
     now = now or time.time()
     d = _dir(config)
     lock = d / "schedule.lock"
+    token = f"{os.getpid()}-{time.time_ns()}"
+    busy = {"ran": [], "skipped": "another scheduled run is in progress"}
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        age = now - lock.stat().st_mtime
+        try:
+            age = time.time() - lock.stat().st_mtime
+        except FileNotFoundError:
+            age = 0.0  # the other run just finished; treat as busy rather than race it
         if age < 2 * s["max_seconds"]:
             _audit(config, event="duplicate_run_refused")
-            return {"ran": [], "skipped": "another scheduled run is in progress"}
+            return busy
         lock.unlink(missing_ok=True)
         _audit(config, event="stale_lock_broken", age_s=round(age, 1))
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.write(fd, str(os.getpid()).encode())
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return busy
+    os.write(fd, token.encode())
     os.close(fd)
     (d / "schedule.cancel").unlink(missing_ok=True)
     state = _last_runs(config)
@@ -254,4 +266,8 @@ def run_due(config, ledger, now: float | None = None, jobs: dict | None = None) 
             )
         return out
     finally:
-        lock.unlink(missing_ok=True)
+        try:  # remove only our own lock: a run whose stale lock was broken must not delete the next run's lock
+            if lock.read_text(encoding="utf-8") == token:
+                lock.unlink()
+        except OSError:
+            pass

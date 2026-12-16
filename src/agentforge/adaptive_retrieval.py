@@ -49,7 +49,16 @@ def recommend_strategy(store, task_class: str, min_samples: int = DEFAULT_MIN_SA
         return {"task_class": task_class, "strategy": DEFAULT_STRATEGY, "fallback": True, "evidence": ev}
     best = max(enough, key=lambda s: wilson(stats[s].successes, stats[s].n)[0])
     base = stats.get(DEFAULT_STRATEGY)
-    if best != DEFAULT_STRATEGY and base is not None and base.n >= min_samples and not better(stats[best], base):
+    if best != DEFAULT_STRATEGY and (base is None or base.n < min_samples):
+        return {
+            "task_class": task_class,
+            "strategy": DEFAULT_STRATEGY,
+            "fallback": True,
+            "candidate": best,
+            "why": f"{best} can't be compared: {DEFAULT_STRATEGY} has too few verified outcomes",
+            "evidence": ev,
+        }
+    if best != DEFAULT_STRATEGY and not better(stats[best], base, min_samples):
         return {
             "task_class": task_class,
             "strategy": DEFAULT_STRATEGY,

@@ -100,7 +100,12 @@ class Proposal:
 
     @property
     def protected(self) -> bool:
-        return bool(PROTECTED_AREAS & set(self.body.get("components", [])))
+        """Matches loosely: "Security_Policy", "approvals", "security", "credential-store" all count."""
+        for c in self.body.get("components", []):
+            norm = str(c).lower().replace("-", "_").replace(" ", "_")
+            if any(a in norm or norm in a for a in PROTECTED_AREAS) or norm.startswith(("secur", "approv", "credent")):
+                return True
+        return False
 
     def to_dict(self) -> dict:
         return asdict(self) | {"key": self.key, "protected": self.protected}

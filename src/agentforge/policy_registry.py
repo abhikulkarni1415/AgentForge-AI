@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS m4_policies(
   compatibility TEXT, status TEXT NOT NULL, previous_stable TEXT, rollback TEXT, PRIMARY KEY(id, version));
 CREATE TABLE IF NOT EXISTS m4_policy_events(
   id INTEGER PRIMARY KEY, policy TEXT NOT NULL, version INTEGER, action TEXT NOT NULL, actor TEXT NOT NULL,
-  detail TEXT, ts REAL NOT NULL);
+  detail TEXT, ts REAL NOT NULL, scope TEXT);
 CREATE TABLE IF NOT EXISTS m4_preferences(
   scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, actor TEXT NOT NULL, ts REAL NOT NULL,
   PRIMARY KEY(scope, key));
@@ -155,8 +155,8 @@ class PolicyRegistry:
     def _log(self, p: Policy | str, action: str, actor: str, **detail) -> None:
         pid, ver = (p.id, p.version) if isinstance(p, Policy) else (p, None)
         self.db.execute(
-            "INSERT INTO m4_policy_events(policy, version, action, actor, detail, ts) VALUES(?,?,?,?,?,?)",
-            (pid, ver, action, actor, json.dumps(detail, sort_keys=True, default=str), time.time()),
+            "INSERT INTO m4_policy_events(policy, version, action, actor, detail, ts, scope) VALUES(?,?,?,?,?,?,?)",
+            (pid, ver, action, actor, json.dumps(detail, sort_keys=True, default=str), time.time(), self.scope),
         )
 
     @staticmethod
@@ -247,8 +247,8 @@ class PolicyRegistry:
         return rows[-1] if rows else None
 
     def history(self, pid: str | None = None) -> list[dict]:
-        sql = "SELECT * FROM m4_policy_events" + (" WHERE policy=?" if pid else "") + " ORDER BY id"
-        return [dict(r) for r in self.db.execute(sql, (pid,) if pid else ())]
+        sql = "SELECT * FROM m4_policy_events WHERE scope=?" + (" AND policy=?" if pid else "") + " ORDER BY id"
+        return [dict(r) for r in self.db.execute(sql, (self.scope, pid) if pid else (self.scope,))]
 
     # ------------------------------------------------------------------ lifecycle
     def create(
@@ -299,12 +299,15 @@ class PolicyRegistry:
             raise PolicyError("validation needs evidence (an experiment id or test run)")
         if protected_keys(p.body):
             raise PolicyError("policy body touches immutable constraints")
-        p.validation = {**result, "by": actor, "ts": time.time()}
-        if not result.get("passed"):
-            self._save(p)
-            self._log(p, "validation_failed", actor, **result)
-            return self._move(p, "draft", actor, reason="validation failed")
-        return self._move(p, "validated", actor, evidence=result.get("evidence"))
+        if p.status != "candidate":
+            raise PolicyError(f"{p.ref} is {p.status}; only a candidate can be validated")
+        with self._atomic():
+            p.validation = {**result, "by": actor, "ts": time.time()}
+            if not result.get("passed"):
+                self._save(p)
+                self._log(p, "validation_failed", actor, **result)
+                return self._move(p, "draft", actor, reason="validation failed")
+            return self._move(p, "validated", actor, evidence=result.get("evidence"))
 
     def approve(self, p: Policy, actor: str, note: str = "") -> Policy:
         self._owner(actor, "approve a policy")
