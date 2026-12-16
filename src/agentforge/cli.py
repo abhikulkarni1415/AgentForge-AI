@@ -692,6 +692,9 @@ def main(argv=None) -> int:
     mc = msub.add_parser("config", help="print client configuration for this project")
     mc.add_argument("--write", action="store_true", help="also write .mcp.json in this folder for Claude Code")
     mc.set_defaults(fn=cmd_mcp_config)
+    from .cli_m2 import register as register_m2
+
+    register_m2(sub)
     args = p.parse_args(argv)
     if getattr(args, "cmd", None) == "providers":
         args.model_given = args.model is not None
