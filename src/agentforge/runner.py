@@ -9,8 +9,7 @@ from pathlib import Path
 
 from . import cancel as C
 from . import gates as G
-from . import hooks
-from . import permissions, router
+from . import hooks, permissions, router
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .handoff import build_handoff
