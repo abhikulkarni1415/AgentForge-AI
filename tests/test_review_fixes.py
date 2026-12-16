@@ -185,3 +185,17 @@ def test_15_pressure_saves_a_checkpoint_and_caps_later_prompts(repo):
     cp, meta = load_checkpoint(led, "ask-p15")
     assert cp["objective"] == CODE_Q and meta["version"] == 1
     assert rep.lifecycle["context_cap"] and rep.lifecycle["state"] == "normal"
+
+
+def test_m2_runner_end_to_end_with_authorized_context(repo):
+    """`run` with M2 on: the author gets context authorized for itself, gates pass, and the merge stays human."""
+    from test_runner import APPROVE, FIX, spec
+
+    from agentforge.runner import Runner
+
+    cfg, led, adapters, pipe = setup(repo)
+    author = FakeAdapter(script=[FakeStep(writes=FIX)])
+    out = Runner(cfg, led, {"author": author, "reviewer": FakeAdapter(script=[APPROVE])}, pipe.task_context).run(spec())
+    assert out.status == "awaiting_approval"
+    assert "Context prepared by Nexora" in author.calls[0].prompt and "src/calc.py" in author.calls[0].prompt
+    assert pipe.record_task_outcome(spec(), out) is not None

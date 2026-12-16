@@ -1,7 +1,8 @@
 # M3 handoff (from Nexora M2)
 
-Status: M2 implementation complete on `feature/nexora-m2-intelligent-core`; **not yet accepted** (see
-[m2/M2_ACCEPTANCE.md](m2/M2_ACCEPTANCE.md)). Do not start M3 until the owner approves the exact stable M2 commit.
+Status: M2 functionally complete on `feature/nexora-m2-intelligent-core`; acceptance is functional (owner decision
+2026-12-16: token optimization deferred to after M4, see [m2/POST_M4_BACKLOG.md](m2/POST_M4_BACKLOG.md)). See
+[m2/M2_ACCEPTANCE.md](m2/M2_ACCEPTANCE.md). Do not start M3 until the owner approves the exact stable M2 commit.
 
 ## Commits
 - Approved M1: `c5e2089` (code-identical to `192f92c`).
@@ -22,8 +23,9 @@ py -3.11 -m venv .venv
 ## Verified capabilities (tests; live where stated)
 Registry, routing with data-sharing enforcement, budgets, ledger v4, index/retrieval, context budget and 10A
 controller, checkpoints, memory, analysis cache, structured handoff, skills, `ask` pipeline, evaluation harness.
-Live-verified providers remain those of M1 (Claude, Codex). Everything M2-specific is verified by deterministic tests
-only.
+Linux 283 and Windows 281 (+1 skipped) tests pass. Live: Claude ran M2 `ask` in evaluation arms B/D/G (before the
+review fixes); Codex ran the independent review. agy unattended use and FreeLLMAPI remain unverified live; `ask`
+refuses agy because it cannot enforce read-only.
 
 ## Supported models and provider interfaces
 Claude (`--model`, `--effort`; no discovery), Codex (`codex debug models`, experimental), agy (`agy models`,
@@ -31,11 +33,11 @@ unattended use unverified), FreeLLMAPI/OpenAI-compatible (`/v1/models`, unverifi
 [m2/REGISTRY.md](m2/REGISTRY.md) and [PROVIDERS.md](PROVIDERS.md).
 
 ## Benchmark evidence and savings
-Offline: median 54% estimated context reduction on 8 tasks, retrieval recall 1.0 ([m2/EVALUATION.md](m2/EVALUATION.md)).
-No measured live token savings yet; break-even not computable (development tokens unknown).
+Offline: median 54% (Linux) / 49% (Windows) estimated context reduction, recall 1.0. Live on the Claude CLI: no token
+saving (B 1026, cold G ~1062 tokens per verified task). Deferred to the post-M4 backlog by the owner.
 
 ## Known limitations
-Live ablation, Windows regression run and independent review pending; native compaction signals unverified live;
+Independent review of the review fixes pending (1 Codex call, needs approval); native compaction signals unverified live;
 non-Python symbol analysis is `partial`; semantic cache and model-assisted compression deferred; Claude internal
 context remains opaque.
 
