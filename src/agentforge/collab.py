@@ -203,10 +203,13 @@ class Collaboration:
         pending = [t.id for t in tasks]
         written: dict[str, str] = {}
         while pending:
-            ready = [tid for tid in pending if all(d in out.results and out.results[d].ok for d in by_id[tid].deps)]
-            blocked = [
-                tid for tid in pending if any(d in out.results and not out.results[d].ok for d in by_id[tid].deps)
-            ]
+
+            def passed(d):
+                r = out.results.get(d)  # a review that did not approve blocks its dependents
+                return r is not None and r.ok and not (by_id[d].reviews and r.verdict != "approve")
+
+            ready = [tid for tid in pending if all(passed(d) for d in by_id[tid].deps)]
+            blocked = [tid for tid in pending if any(d in out.results and not passed(d) for d in by_id[tid].deps)]
             for tid in blocked:
                 pending.remove(tid)
                 out.problems.append(f"{tid}: skipped because a dependency failed")

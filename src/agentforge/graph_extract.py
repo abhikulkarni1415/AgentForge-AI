@@ -177,6 +177,8 @@ class Extractor:
         try:
             self._ensure_roots()
             dependents = self._dependents(touched)
+            added = [p for p in changed if p not in known]
+            names = self._provided_names(added, ok) | self._provided_names(removed, None)
             for p in removed + changed:
                 g.remove_source(ns, p)
                 g.set_file(ns, p, None)
@@ -185,11 +187,14 @@ class Extractor:
                     g.set_file(ns, p, ok[p]["blob"])
                 else:
                     stats["stale"] += 1
+            # files whose unresolved references may now resolve (a new file) or must be dropped (a removed one)
+            dependents |= self._mentioning(names) if names else set()
             relink = (set(changed) | dependents) - set(removed)
             for p in sorted(relink):
                 self._link(p)
             stats["relinked"] = len(relink)
             stats["commits"] = self._git_commits()
+            self._restore_commit_edges(changed)
             g.set_meta(f"parser_version:{ns}", PARSER_VERSION)
             g.set_meta(f"updated:{ns}", time.time())
             g.db.execute("COMMIT")
@@ -208,6 +213,46 @@ class Extractor:
             self.ns, "repository", self.ns, self.ns.split("/", 1)[1], method="config", attrs={"worktree": str(self.wt)}
         )
         g.upsert_edge(self.project_ns, "CONTAINS", pid, rid, method="config")
+
+    def _provided_names(self, paths, rows) -> set[str]:
+        """Module names, file stems and top-level symbol names that `paths` provide (or provided)."""
+        out = set()
+        for p in paths:
+            mod = module_name(p)
+            if mod:
+                out |= {mod, mod.rsplit(".", 1)[-1]}
+            out.add(Path(p).stem)
+            if rows is not None and p in rows:
+                q = "SELECT name FROM symbols WHERE file_id=? AND parent IS NULL"
+                out |= {r[0] for r in self.ix.db.execute(q, (rows[p]["id"],))}
+            else:
+                f = self.g.get(self.ns, "file", p)
+                if f is not None:
+                    out |= {
+                        self.g.node(e.dst).name for e in self.g.edges(f.id, "out", ["DEFINES"]) if self.g.node(e.dst)
+                    }
+        return {n for n in out if n and n != "__init__"}
+
+    def _mentioning(self, names) -> set[str]:
+        out = set()
+        for f in self.g.nodes(self.ns, "file"):
+            facts = json.dumps(f.attrs.get("facts") or {})
+            if any(f'"{n}"' in facts or f'/{n}"' in facts for n in names):
+                out.add(f.key)
+        return out
+
+    def _restore_commit_edges(self, paths) -> None:
+        """A re-extracted file lost its MODIFIES edges from known commits: add them back from the commit records."""
+        if not paths:
+            return
+        wanted = set(paths)
+        for c in self.g.nodes(self.ns, "commit"):
+            for p in set(c.attrs.get("files", [])) & wanted:
+                fnode = self.g.get(self.ns, "file", p)
+                if fnode is not None:
+                    self.g.upsert_edge(
+                        self.ns, "MODIFIES", c.id, fnode.id, source="git", version=c.key, method="git:log"
+                    )
 
     def _dependents(self, paths) -> set[str]:
         """Files that have a link edge into any node sourced at one of `paths`."""
@@ -630,7 +675,12 @@ class Extractor:
                 source="git",
                 version=sha,
                 method="git:log",
-                attrs={"author": author, "time": int(at or 0), "subject": subject[:200]},
+                attrs={
+                    "author": author,
+                    "time": int(at or 0),
+                    "subject": subject[:200],
+                    "files": [x for x in files.splitlines() if x.strip()][:500],
+                },
             )
             n += 1
             for p in [x for x in files.splitlines() if x.strip()]:

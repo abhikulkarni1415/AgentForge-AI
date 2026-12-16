@@ -533,7 +533,8 @@ class KnowledgeGraph:
         try:
             for table, recs in (("nodes", data.get("nodes", [])), ("edges", data.get("edges", []))):
                 for rec in recs:
-                    rec = dict(rec)
+                    allowed = set((Node if table == "nodes" else Edge).__dataclass_fields__)
+                    rec = {k: v for k, v in dict(rec).items() if k in allowed}  # known columns only
                     rec["attrs"] = json.dumps(rec.get("attrs") or {}, sort_keys=True)
                     cols = list(rec)
                     self.db.execute(

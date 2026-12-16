@@ -163,7 +163,13 @@ class LocalDocsConnector(Connector):
 
     def call(self, capability, params):
         if capability == "list":
-            files = [p for p in sorted(self.root.rglob("*")) if p.is_file() and not p.name.startswith(".")]
+            files = [
+                p
+                for p in sorted(self.root.rglob("*"))
+                if p.is_file()
+                and not p.is_symlink()
+                and not any(part.startswith(".") for part in p.relative_to(self.root).parts)
+            ]
             return [{"path": p.relative_to(self.root).as_posix(), "bytes": p.stat().st_size} for p in files[:500]]
         if capability == "read":
             p = self._path(params["path"])
@@ -187,11 +193,25 @@ class LocalDocsConnector(Connector):
         raise ValueError(f"unknown capability {capability}")
 
 
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to an allowed host over http(s): the allow-list applies to every hop."""
+
+    def __init__(self, hosts):
+        self.hosts = hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlparse(newurl)
+        if u.scheme not in ("https", "http") or u.hostname not in self.hosts:
+            raise ValueError(f"redirect to {u.hostname!r} is not in the allowed list")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class RSSConnector(Connector):
     name, description = "rss", "Fetch RSS or Atom feeds from allowed hosts (network)"
 
     def __init__(self, hosts: list[str], opener=None, max_bytes: int = 1_000_000):
-        self.hosts, self.opener, self.max_bytes = set(hosts), opener or urllib.request.urlopen, max_bytes
+        self.hosts, self.max_bytes = set(hosts), max_bytes
+        self.opener = opener or urllib.request.build_opener(_CheckedRedirect(self.hosts)).open
 
     def capabilities(self):
         return [Capability("fetch", "read", "items of one feed", ["network"])]
@@ -389,7 +409,8 @@ class ConnectorHub:
             data = pool.submit(conn.call, capability, params).result(timeout=reg.timeout_s)
             env.update(ok=True, data=data)
         except FutureTimeout:
-            env["error"] = f"timed out after {reg.timeout_s}s"
+            env["error"] = f"timed out after {reg.timeout_s}s; the call may still complete"
+            env["may_still_run"] = True
         except (GitError, Exception) as exc:  # noqa: BLE001 - safe failure: errors are results
             env["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         finally:

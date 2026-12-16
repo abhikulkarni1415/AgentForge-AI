@@ -119,7 +119,9 @@ class Pipeline:
 
         self.f3 = features3(config)
         if overrides:
-            self.f3.update({k: bool(v) for k, v in overrides.items() if k in self.f3 and k != "enabled"})
+            self.f3.update(
+                {k: bool(v) and self.f3["enabled"] for k, v in overrides.items() if k in self.f3 and k != "enabled"}
+            )
         if overrides:  # evaluation arms switch stages on or off explicitly
             self.f.update({k: bool(v) for k, v in overrides.items() if k in self.f})
         try:

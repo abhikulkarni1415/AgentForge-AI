@@ -297,7 +297,9 @@ def scan_imports(root: Path, max_files: int = 200) -> list[ImportItem]:
 def import_skill(state_dir: Path, source: Path, name: str | None = None) -> SkillManifest:
     """Copy one Reuse/Adapt item into the project's skills folder as a *disabled* skill (owner enables it)."""
     text = Path(source).read_text(encoding="utf-8", errors="replace")
-    name = re.sub(r"[^a-z0-9-]+", "-", (name or Path(source).stem).lower()).strip("-") or "imported"
+    src = Path(source)
+    default = src.parent.name if src.name.upper() == "SKILL.MD" else src.stem
+    name = re.sub(r"[^a-z0-9-]+", "-", (name or default).lower()).strip("-") or "imported"
     body = re.sub(r"^---\s*\n.*?\n---\s*\n?", "", text, flags=re.S)
     manifest = (
         f"---\nname: {name}\ndescription: Imported from {Path(source).name} (untrusted; review before enabling)\n"

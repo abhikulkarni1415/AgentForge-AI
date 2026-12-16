@@ -42,13 +42,14 @@ TOOLS = [
         "name": "agentforge_graph_query",
         "description": (
             "Ask the local knowledge graph (M3): which tests cover X, what depends on Y, what changed. Returns cited "
-            "evidence with verified/inferred labels. Read-only; no model call."
+            "evidence with verified/inferred labels. Never changes the repository; refreshes the local derived "
+            "index and graph first. No model call."
         ),
         "inputSchema": _schema(
             {"question": {"type": "string"}, "max_chars": {"type": "integer", "minimum": 500, "maximum": 20000}},
             ["question"],
         ),
-        "annotations": {"readOnlyHint": True},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "agentforge_handoff_search",
@@ -62,10 +63,11 @@ TOOLS = [
         "name": "agentforge_impact",
         "description": (
             "Impact analysis (M3) for a symbol, file, endpoint or table: affected entities with evidence paths, "
-            "tests to run first, risks, unknowns and approvals. Read-only; no model call."
+            "tests to run first, risks, unknowns and approvals. Never changes the repository; refreshes the local "
+            "derived index and graph first. No model call."
         ),
         "inputSchema": _schema({"target": {"type": "string"}}, ["target"]),
-        "annotations": {"readOnlyHint": True},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "agentforge_log",

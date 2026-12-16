@@ -152,8 +152,13 @@ def validate(wf: Workflow, agents=None, skills=None) -> list[str]:
                                 errs.append(f"{s.id}: missing capability: {s.agent} lacks tools {miss} for {s.skill}")
         if s.type in ("tool", "validate") and not s.tool:
             errs.append(f"{s.id}: a {s.type} step needs a tool")
-        if s.protected and not any(by[a].type == "approval" for a in _ancestors(s.id, by) if a in by):
-            errs.append(f"{s.id}: protected step must depend on an approval step")
+        if s.protected:
+            gates = [by[a] for a in _ancestors(s.id, by) if a in by and by[a].type == "approval"]
+            if not gates:
+                errs.append(f"{s.id}: protected step must depend on an approval step")
+            for gate in gates:
+                if gate.when:
+                    errs.append(f"{gate.id}: an approval that guards protected step {s.id} cannot be conditional")
     if _has_cycle(by):
         errs.append("workflow contains a cycle")
     return errs
@@ -244,10 +249,12 @@ class WorkflowEngine:
             raise ValueError(f"workflow checkpoint {run_id!r} is corrupted: {exc}") from exc
 
     def history(self, run_id: str) -> list[dict]:
+        self._cp(run_id)  # validates the id
         p = self.dir / f"{run_id}.log.jsonl"
         return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
     def cancel(self, run_id: str) -> None:
+        self._cp(run_id)  # validates the id
         (self.dir / f"{run_id}.cancel").write_text("cancel", encoding="utf-8")
 
     # ---------------------------------------------------------------- execution
@@ -276,6 +283,7 @@ class WorkflowEngine:
 
     def _drive(self, wf: Workflow, run: Run) -> Run:
         by = {s.id: s for s in wf.steps}
+        self._by = by
         while True:
             if (self.dir / f"{run.run_id}.cancel").exists():
                 run.status = "cancelled"
@@ -294,17 +302,21 @@ class WorkflowEngine:
             if self.allow_parallel and ready[0].group:
                 batch = [s for s in ready if s.group == ready[0].group]
             outs = self._batch(batch, run)
+            waiting = None
             for s, res in outs:
-                if res is None:  # approval needed
-                    run.status, run.waiting_for = "awaiting_approval", s.id
-                    self._log(run, "awaiting_approval", step=s.id)
-                    self._save(run)
-                    return run
+                if res is None:  # approval needed; record the siblings' results first
+                    waiting = waiting or s.id
+                    continue
                 run.results[s.id] = asdict(res)
                 self._log(
                     run, "step", step=s.id, ok=res.ok, skipped=res.skipped, attempts=res.attempts, error=res.error
                 )
                 self._save(run)
+            if waiting:
+                run.status, run.waiting_for = "awaiting_approval", waiting
+                self._log(run, "awaiting_approval", step=waiting)
+                self._save(run)
+                return run
 
     def _batch(self, steps, run):
         if len(steps) == 1:
@@ -314,6 +326,16 @@ class WorkflowEngine:
 
     def _step(self, s: Step, run: Run) -> StepResult | None:
         failed_dep = [n for n in s.needs if not run.results[n]["ok"] or run.results[n].get("skipped")]
+        if s.protected:
+            by = getattr(self, "_by", {})
+            gates = [a for a in _ancestors(s.id, by) if by[a].type == "approval"] if by else []
+            granted = [
+                a
+                for a in gates
+                if run.results.get(a, {}).get("ok") and not run.results[a].get("skipped") and a in run.approvals
+            ]
+            if not gates or len(granted) != len(gates):
+                return StepResult(False, error="protected step refused: its approval was not granted", skipped=True)
         if s.when and not _eval(s.when, run.results):
             return StepResult(True, {"reason": f"condition false: {s.when}"}, skipped=True)
         if failed_dep and not s.when:
@@ -340,7 +362,12 @@ class WorkflowEngine:
                     attempt,
                 )
             except FutureTimeout:
-                last = StepResult(False, error=f"timed out after {s.timeout_s}s", attempts=attempt)
+                # the handler cannot be cancelled: never start a second copy beside it
+                last = StepResult(
+                    False, error=f"timed out after {s.timeout_s}s; may still be running", attempts=attempt
+                )
+                pool.shutdown(wait=False)
+                break
             except Exception as exc:  # noqa: BLE001 - a failing step is recorded, never crashes the engine
                 last = StepResult(False, error=f"{type(exc).__name__}: {exc}", attempts=attempt)
             finally:
