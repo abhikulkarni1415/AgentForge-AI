@@ -134,6 +134,22 @@ class Runner:
             else None
         )
         author = None
+        pending = self._pending_review(steps) if spec.require_review else None
+        if pending is not None:
+            # The author's work passed its gates and only the review could not run (reviewer CLI missing,
+            # interrupted, ...). Run the review again; another author attempt would only spend tokens.
+            p_author, p_attempt = pending
+            ok, gate_report, results = self._gates(spec, ws, base, p_attempt)
+            if ok:
+                verdict, issues = self._review(spec, ws, base, p_author, p_attempt)
+                if verdict == "approve":
+                    return self._finish(spec, ws, base, results, "approved", "")
+                if verdict == "unavailable":
+                    led.update_task(tid, status="needs_review")
+                    return Outcome(tid, "needs_review", issues)
+                feedback = "An independent reviewer requested changes:\n" + issues
+            else:
+                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             if self._cancelled(spec):
                 return self._cancel_outcome(spec)
@@ -195,6 +211,28 @@ class Runner:
         )
 
     # ---------------------------------------------------------------- pieces
+    @staticmethod
+    def _pending_review(steps) -> tuple[str, int] | None:
+        """(author provider, attempt) when the last attempt's author and gates finished but its review never gave a
+        verdict (the reviewer failed to run, or the run stopped during review)."""
+        last_author = next((i for i in range(len(steps) - 1, -1, -1) if steps[i]["name"] == "author"), None)
+        if last_author is None or steps[last_author]["status"] != "done":
+            return None
+        after = steps[last_author + 1 :]
+        gates = [s for s in after if s["name"] == "gates"]
+        reviews = [s for s in after if s["name"] == "review"]
+        if not gates or gates[-1]["status"] != "done":
+            return None
+        if reviews:
+            r = reviews[-1]
+            no_verdict = r["status"] == "interrupted" or (
+                r["status"] == "failed" and str(r["detail"] or "").startswith("reviewer error")
+            )
+            if not no_verdict:
+                return None
+        a = steps[last_author]
+        return a["provider"], int(a["attempt"])
+
     def _cancelled(self, spec) -> bool:
         """`agentforge cancel` asked this task (or the workspace task it belongs to) to stop."""
         ids = [spec.id] + [t.split(":", 1)[1] for t in (spec.tags or []) if t.startswith("workspace:")]
