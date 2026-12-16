@@ -48,14 +48,23 @@ def test_signals_and_auto_mode(env):
     assert d.mode == "deep" and d.effort == "high"
 
 
-def test_data_sharing_blocks_third_party_before_preference(env):
+def test_unverified_unattended_provider_is_never_auto_selected(env):
     cfg, adapters, reg = env()
+    d = route("summarize", cfg, adapters, reg, role="summaries", from_repository=True)
+    assert d.refused and any("agy: unattended use is not verified" in e for e in d.explanation)
+    assert route("summarize", cfg, adapters, reg, provider="agy").provider == "agy"  # explicit choice is allowed
+
+
+def test_data_sharing_blocks_third_party_before_preference(env):
+    cfg, adapters, reg = env('\n[routing_policy]\nallow_unattended = ["agy"]\n')
     d = route("summarize", cfg, adapters, reg, role="summaries", from_repository=True)
     assert d.provider == "agy"  # freellmapi skipped: code may not go to a third-party proxy
     assert any("freellmapi" in e and "may not" in e for e in d.explanation)
     d = route("summarize", cfg, adapters, reg, role="summaries")
     assert d.provider == "freellmapi"
-    cfg2, adapters2, reg2 = env("\n[data_sharing]\nallow_third_party_code = true\n")
+    cfg2, adapters2, reg2 = env(
+        '\n[data_sharing]\nallow_third_party_code = true\n[routing_policy]\nallow_unattended = ["agy"]\n'
+    )
     assert route("summarize", cfg2, adapters2, reg2, role="summaries", from_repository=True).provider == "freellmapi"
 
 

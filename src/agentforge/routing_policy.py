@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from . import router
+from .adapters.contract import SUPPORTED
 from .console import classify_chat
 from .sensitivity import allowed, classify, project_policy
 
@@ -74,8 +75,17 @@ class Decision:
         return f"{' / '.join(parts)} ({self.mode})"
 
 
+_IDENT = re.compile(
+    r"\b[a-z]+_[a-z0-9_]+\b"  # snake_case
+    r"|\b[A-Z][a-z]+[A-Z]\w*\b"  # CamelCase
+    r"|\b[A-Za-z_]\w*\.[a-z_]\w{2,}\b"  # module.attribute
+)
+
+
 def signals(prompt: str, from_repository: bool = False, context_chars: int = 0) -> Signals:
     intent = classify_chat(prompt)
+    if intent == "text" and _IDENT.search(prompt or ""):
+        intent = "code"  # snake_case, CamelCase or call syntax: a code identifier the T8 classifier misses
     files = {m.group(0) for m in _FILES.finditer(prompt or "")}
     deep_hits = len(_DEEP.findall(prompt or ""))
     n = len(prompt or "")
@@ -170,9 +180,16 @@ def route(
     policy = project_policy(config)
     task_class = f"{sig.intent}:{sig.complexity}"
 
-    def check(name: str) -> str | None:
+    unattended_ok = (
+        set(config.table("routing_policy").get("allow_unattended", [])) if hasattr(config, "table") else set()
+    )
+
+    def check(name: str, explicit: bool = False) -> str | None:
         if name not in config.providers or name not in adapters:
             return f"{name} is not configured"
+        un = adapters[name].declared().get("unattended") if hasattr(adapters[name], "declared") else None
+        if not explicit and name not in unattended_ok and (un is None or un.status != SUPPORTED):
+            return f"{name}: unattended use is not verified (name it explicitly or list it in allow_unattended)"
         if name in exclude:
             return f"{name} is excluded"
         if need_edit and not getattr(adapters[name], "can_edit", False):
@@ -186,7 +203,7 @@ def route(
         return None if ok else why
 
     if provider:
-        why = check(provider)
+        why = check(provider, explicit=True)
         if why:
             return Decision(None, None, None, eff_mode, sig, expl + [f"explicit choice {provider}: {why}"], why)
         names = [provider]

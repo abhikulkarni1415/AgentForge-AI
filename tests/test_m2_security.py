@@ -123,7 +123,7 @@ def test_evaluation_helpers(repo, tmp_path):
     )
     assert res["calls"] == 1 and res["results"][0]["passed"]
     s = summarize(res["results"], lambda p: "api")
-    assert s["B/api"]["verified"] == 1 and s["B/api"]["tokens_per_verified_task"] == 120
+    assert s["B/api/author"]["verified"] == 1 and s["B/api/author"]["tokens_per_verified_task"] == 120
     assert set(ARMS) == set("BCDEFG")
     assert break_even(None, 100, 50)["break_even_tasks"] is None
     assert break_even(1000, 100, 120)["break_even_tasks"] is None

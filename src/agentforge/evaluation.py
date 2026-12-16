@@ -132,7 +132,10 @@ def _read(path: Path) -> str:
         return ""
 
 
-def live_eval(pipeline_factory, tasks: list[EvalTask], arm: str, max_calls: int, on_line=print) -> dict:
+def live_eval(
+    pipeline_factory, tasks: list[EvalTask], arm: str, max_calls: int, on_line=print, provider: str | None = None
+) -> dict:
+    """`provider` pins one provider for every arm (same-model comparison); without it routing chooses."""
     """Run tasks through `ask` for one arm. `pipeline_factory(overrides)` builds a Pipeline."""
     if arm not in ARMS:
         raise ValueError(f"arm must be one of {', '.join(ARMS)} (arm A is the owner's direct bench script)")
@@ -144,7 +147,7 @@ def live_eval(pipeline_factory, tasks: list[EvalTask], arm: str, max_calls: int,
         if calls >= max_calls:
             on_line(f"call cap {max_calls} reached")
             break
-        rep = pipe.ask(t.prompt, session=f"eval-{arm}-{t.id}")
+        rep = pipe.ask(t.prompt, session=f"eval-{arm}-{t.id}", provider=provider)
         calls += 0 if rep.cache == "hit" else 1 + rep.escalations
         passed = rep.ok and all(x.lower() in (rep.text or "").lower() for x in t.expect_text)
         results.append(
@@ -168,7 +171,8 @@ def summarize(results: list[dict], adapter_kind_of) -> dict:
     """Per arm and adapter kind: verified tasks, measured tokens per verified task, failures and their cost."""
     out: dict = {}
     for r in results:
-        key = f"{r['arm']}/{adapter_kind_of(r['provider']) if r['provider'] else 'none'}"
+        prov = r["provider"] or "none"
+        key = f"{r['arm']}/{adapter_kind_of(r['provider']) if r['provider'] else 'none'}/{prov}"
         a = out.setdefault(
             key, {"tasks": 0, "verified": 0, "failed": 0, "tokens": 0, "failed_tokens": 0, "unmeasured_excluded": 0}
         )

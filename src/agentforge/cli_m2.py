@@ -429,7 +429,13 @@ def cmd_eval(args) -> int:
         _print_json(offline_eval(root, tasks, cfg.state_dir, led, exclude=excl))
         return 0
     adapters = build_adapters(cfg)
-    res = live_eval(lambda ov: Pipeline(cfg, adapters, led, root, overrides=ov), tasks, args.arm, args.max_calls)
+    res = live_eval(
+        lambda ov: Pipeline(cfg, adapters, led, root, overrides=ov),
+        tasks,
+        args.arm,
+        args.max_calls,
+        provider=args.provider,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"live-{args.arm}-{_time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(res, indent=2), encoding="utf-8")
@@ -522,4 +528,5 @@ def register(sub) -> None:
     ev.add_argument("tasks", nargs="?", help="TOML file with [[task]] entries")
     ev.add_argument("--arm", default="G", choices=["B", "C", "D", "E", "F", "G"])
     ev.add_argument("--max-calls", type=int, default=10)
+    ev.add_argument("--provider", help="live: pin one provider for a same-model comparison")
     ev.set_defaults(fn=cmd_eval)
