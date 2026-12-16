@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import sqlite3
 import time
@@ -10,6 +11,54 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .usage import USAGE_VERSION, Usage, completeness, provenance
+
+# Words that say nothing about what a handoff is about: common English, generic task verbs and the
+# boilerplate that every handoff body contains (see handoff.build_handoff).
+STOP_WORDS = frozenset(
+    """
+    the and for with from into onto this that these those then than there their them they its was were
+    are has have had not but all any can could should would will must may might also only just more most
+    very such each other some our your you yes when where which what who why how out use used using via
+    per off new old now one two get set let make makes made add adds added adding fix fixes fixed fixing
+    update updates updated change changes changed changing remove removed improve ensure need needs want
+    task tasks objective files file gates gate review reviewer agent summary completed complete pass passed
+    fail failed failing risk low medium high none run runs verified awaiting human merge coding research
+    approve approved request requested
+    """.split()
+)
+HANDOFF_CANDIDATES = 20  # FTS rows examined before the relevance rules
+HANDOFF_RANK_RATIO = 0.5  # keep term-only matches scoring at least half the best match
+
+
+def _tokens(text: str) -> list[str]:
+    return "".join(c if c.isalnum() else " " for c in text.lower()).split()
+
+
+def _meaningful(text: str) -> list[str]:
+    seen: list[str] = []
+    for t in _tokens(text):
+        if len(t) > 2 and t not in STOP_WORDS and t not in seen:
+            seen.append(t)
+    return seen
+
+
+def _fts_or(terms: list[str]) -> str:
+    return " OR ".join(f'"{t}"' for t in terms[:20])
+
+
+def _specific_scope(scope) -> list[str]:
+    """Scope patterns that name something; catch-alls such as '**' say nothing about relevance."""
+    return [p for p in scope if p.strip("/*. ")]
+
+
+def _in_scope(files: str, patterns: list[str]) -> bool:
+    for f in files.split():
+        f = f.split(":", 1)[1] if ":" in f else f  # multirepo handoffs store 'repo:path'
+        for pat in patterns:
+            if fnmatch.fnmatch(f, pat) or f.startswith(pat.rstrip("/") + "/"):
+                return True
+    return False
+
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -238,11 +287,42 @@ class Ledger:
         )
 
     def search_handoffs(self, query: str, limit: int = 3):
-        terms = [t for t in "".join(c if c.isalnum() else " " for c in query).split() if len(t) > 2]
+        """User-driven search: any meaningful word may match. Falls back to the raw words when every
+        word is a stop word, so a person can still look up 'merge' or 'review'."""
+        terms = _meaningful(query) or [t for t in _tokens(query) if len(t) > 2]
         if not terms:
             return []
-        q = " OR ".join(f'"{t}"' for t in terms[:20])
         return self.db.execute(
             "SELECT task_id, commit_sha, files, body FROM handoffs WHERE handoffs MATCH ? ORDER BY rank LIMIT ?",
-            (q, limit),
+            (_fts_or(terms), limit),
         ).fetchall()
+
+    def relevant_handoffs(self, objective: str, scope=(), limit: int = 3, exclude: str | None = None):
+        """Handoffs worth putting in an author prompt. Deterministic, no AI call.
+
+        A handoff qualifies when it changed a file inside a specific (non catch-all) scope pattern, or
+        when it shares at least two meaningful words with the objective and its FTS rank is at least
+        HANDOFF_RANK_RATIO of the best such match. Stop words never count."""
+        terms = _meaningful(objective)
+        patterns = _specific_scope(scope)
+        query = terms + [t for p in patterns for t in _meaningful(p) if t not in terms]
+        if not query:
+            return []
+        rows = self.db.execute(
+            "SELECT task_id, commit_sha, files, body, rank FROM handoffs WHERE handoffs MATCH ? ORDER BY rank LIMIT ?",
+            (_fts_or(query), HANDOFF_CANDIDATES),
+        ).fetchall()
+        by_scope, by_terms = [], []
+        for r in rows:
+            if exclude is not None and r["task_id"] == exclude:
+                continue
+            if patterns and _in_scope(r["files"], patterns):
+                by_scope.append(r)
+                continue
+            words = set(_tokens(r["body"] + " " + r["files"]))
+            if sum(t in words for t in terms) >= 2:
+                by_terms.append(r)
+        if by_terms:
+            best = abs(by_terms[0]["rank"])  # bm25: more negative is better; rows are in rank order
+            by_terms = [r for r in by_terms if abs(r["rank"]) >= HANDOFF_RANK_RATIO * best]
+        return (by_scope + by_terms)[:limit]

@@ -227,8 +227,7 @@ class Runner:
 
     # ---------------------------------------------------------------- prompts
     def _prior(self, spec) -> str:
-        rows = self.ledger.search_handoffs(spec.objective + " " + " ".join(spec.scope))
-        rows = [r for r in rows if r["task_id"] != spec.id]
+        rows = self.ledger.relevant_handoffs(spec.objective, spec.scope, exclude=spec.id)
         if not rows:
             return "none"
         return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)

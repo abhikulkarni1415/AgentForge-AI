@@ -19,6 +19,11 @@ run `agentforge doctor --live` on your machine to verify them.
 7. Asks a different provider (or a fresh read-only session) to review the diff. The author never approves itself.
 8. Writes a compact handoff for future tasks and stops at `awaiting_approval`. **Merging is always a human action.**
 
+A later task's prompt gets an earlier handoff only when that handoff changed a file inside the task's scope, or when it
+shares at least two meaningful words with the objective and ranks within half of the best match. Common words and handoff
+boilerplate (task, files, gates, review, merge, ...) never count, and a catch-all scope such as `**` matches nothing.
+`agentforge handoff search` stays lenient: any meaningful word may match.
+
 Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
 
 ## Quick start
