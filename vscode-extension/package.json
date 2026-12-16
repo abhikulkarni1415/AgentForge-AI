@@ -2,7 +2,7 @@
   "name": "agentforge-kernel",
   "displayName": "AgentForge Kernel",
   "description": "Chat with Claude, Codex, Antigravity, FreeLLMAPI and other providers through the AgentForge Kernel, plan changes across repositories, run tasks in isolated worktrees and see who used how many tokens.",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "publisher": "agentforge",
   "license": "UNLICENSED",
   "engines": {
@@ -96,6 +96,12 @@
         "title": "Apply Task to My Folder (merge, no push)",
         "category": "AgentForge",
         "icon": "$(git-merge)"
+      },
+      {
+        "command": "agentforge.runWorkflow",
+        "title": "Run a Workflow with Agents (bug-fix, feature, review, ...)",
+        "category": "AgentForge",
+        "icon": "$(run-all)"
       },
       {
         "command": "agentforge.applyFiles",

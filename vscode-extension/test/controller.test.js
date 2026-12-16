@@ -442,3 +442,9 @@ test("fenced content for an office file is sent to `artifact build` as its JSON 
   await c.artifact("create r.docx", { path: "r.docx", content: '{"blocks":[{"paragraph":"x"}]}\n' }, "auto");
   assert.deepStrictEqual(host.calls[0].args.slice(0, 3), ["artifact", "build", "r.docx"]);
 });
+
+test("workflow run ids are accepted by the CLI", () => {
+  const id = lib.workflowRunId("bug fix/x", 1700000000000);
+  assert.match(id, /^[\w.-]{1,80}$/);
+  assert.ok(id.startsWith("bug-fix-x-"));
+});

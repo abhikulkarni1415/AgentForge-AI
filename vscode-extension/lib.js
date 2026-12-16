@@ -409,6 +409,12 @@ function missingNexora(out) {
 
 Object.assign(module.exports, { NEXORA_ACTIONS, nexoraArgs, missingNexora });
 
+// A workflow run id the CLI accepts (letters, digits, '.', '_' or '-', at most 80).
+function workflowRunId(name, now) {
+  return `${String(name).replace(/[^\w.-]/g, "-").slice(0, 40)}-${Number(now).toString(36)}`;
+}
+Object.assign(module.exports, { workflowRunId });
+
 // A test command that fits the open project, for when the Task test box is empty. Only commands the project
 // itself defines or clearly uses; null when nothing fits (the owner must then type one).
 // `available(tool)` says whether a tool can run on this machine ("pytest", "npm", "cargo", "go"); a command whose

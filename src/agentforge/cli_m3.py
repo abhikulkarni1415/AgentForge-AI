@@ -233,17 +233,27 @@ def cmd_workflow(args) -> int:
         return 1 if errs else 0
     if errs:
         sys.exit("error: invalid workflow: " + "; ".join(errs))
-    if any(s.type == "agent" for s in wf.steps):
+    has_agents = any(s.type == "agent" for s in wf.steps)
+    if has_agents and not args.agents:
         sys.exit(
-            "error: this workflow has agent steps; run it from the SDK with an executor bound to `agentforge run`"
-            " (authored changes) or `agentforge ask` (read-only). The CLI runs deterministic workflows only."
+            "error: this workflow has agent steps, which call providers. Add --agents to run them (authored steps "
+            "run as Tasks in their own worktrees, read-only steps as one provider call each; nothing is merged)."
         )
     hub = ConnectorHub.from_config(cfg)
     g = KnowledgeGraph.for_config(cfg, plugins=PLUGINS)
     from .graph_extract import namespace_for
 
     tools = research_tools(hub, g, namespace_for(cfg, root, "research"))
-    eng = WorkflowEngine(cfg.state_dir, tools=tools, agents=agents, skills=skills)
+    executor = None
+    if has_agents:
+        from .adapters import build_adapters
+        from .ledger import Ledger
+        from .workflow_exec import AgentExecutor, kernel_tools
+
+        led = Ledger(cfg.db_path)
+        tools = {**kernel_tools(cfg, led), **tools}
+        executor = AgentExecutor(cfg, led, build_adapters(cfg), agents, args.run_id, max_steps=args.max_agent_steps)
+    eng = WorkflowEngine(cfg.state_dir, tools=tools, executor=executor, agents=agents, skills=skills)
     inputs = json.loads(args.inputs) if args.inputs else {}
     try:
         if args.action == "run":
@@ -415,6 +425,8 @@ def register(sub) -> None:
     wf.add_argument("--run-id", default="run-1")
     wf.add_argument("--inputs", help="JSON object of inputs")
     wf.add_argument("--approve", action="append", help="resume: approval step id granted by the owner")
+    wf.add_argument("--agents", action="store_true", help="run agent steps (provider calls; Tasks never merge)")
+    wf.add_argument("--max-agent-steps", type=int, default=8, help="stop starting agent steps after this many")
     wf.set_defaults(fn=cmd_workflow)
     co = sub.add_parser("connectors", help="connector hub: list, health, enable, disable, call, audit")
     co.add_argument("action", choices=["list", "health", "enable", "disable", "call", "audit"])

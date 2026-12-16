@@ -94,6 +94,13 @@ JSON spec, `agentforge artifact build report.docx --from spec.json`, or generate
 (`artifact generate deck.pptx "five slides on ..."`), which returns the spec. No macros or embedded objects; xlsx
 cells that would run as formulas become text; PDF output is reproducible and gets a basic structural check.
 
+Workflows with agent steps run with `--agents` (they call providers):
+`agentforge workflow run bug-fix --agents --run-id fix-1 --inputs '{"request": "...", "acceptance": ["pytest -q"]}'`.
+An agent that may write files runs as a Task (own worktree and branch; later authored steps start from the previous
+one's commit); a read-only agent makes one routed provider call; the reviewer sees the run's combined diff and is
+never the provider that wrote it. Approval steps stop the run: `workflow resume ... --agents --approve <step>`.
+`--max-agent-steps` (default 8) caps the agent steps of one run. VS Code: **Run a Workflow with Agents**.
+
 ## Quick start
 
 ```bash

@@ -357,6 +357,47 @@ async function unapplyTask(t) {
   tree.refresh();
 }
 
+// Run a workflow with its agent steps (M5): authored steps run as Tasks (own branches), read-only steps as one
+// provider call each; approval steps stop and ask the owner here.
+async function runWorkflow() {
+  if (!root()) return vscode.window.showWarningMessage("Open a folder first.");
+  const list = await cli(["workflow", "list"]);
+  const names = list.out.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter((n) => /^[a-z][\w-]*$/.test(n));
+  const name = await vscode.window.showQuickPick(names, { placeHolder: "Workflow to run" });
+  if (!name) return;
+  const request = await vscode.window.showInputBox({ prompt: "What should it do?", placeHolder: "fix the login bug" });
+  if (!request) return;
+  const acceptance = await vscode.window.showInputBox({
+    prompt: "Acceptance command (optional; runs in the task worktree)",
+    placeHolder: "python -m pytest -q",
+  });
+  const ok = await vscode.window.showWarningMessage(
+    `Run workflow "${name}"? Its agent steps call providers. Changes stay on task branches; nothing is merged.`,
+    { modal: true },
+    "Run",
+  );
+  if (ok !== "Run") return;
+  const runId = lib.workflowRunId(name, Date.now());
+  const inputs = JSON.stringify({ request, ...(acceptance ? { acceptance: [acceptance] } : {}) });
+  let res = await cli(["workflow", "run", name, "--agents", "--run-id", runId, "--inputs", inputs], { show: true });
+  let run = lib.parseJson(res.out) || {};
+  while (run.status === "awaiting_approval" && run.waiting_for) {
+    const pick = await vscode.window.showWarningMessage(
+      `Workflow ${runId} waits for your approval at step "${run.waiting_for}". See the AgentForge output.`,
+      { modal: true },
+      "Approve and continue",
+    );
+    if (pick !== "Approve and continue") break;
+    res = await cli(
+      ["workflow", "resume", name, "--agents", "--run-id", runId, "--approve", run.waiting_for, "--inputs", inputs],
+      { show: true },
+    );
+    run = lib.parseJson(res.out) || {};
+  }
+  tree.refresh();
+  vscode.window.showInformationMessage(`Workflow ${runId}: ${run.status || "see the AgentForge output"}.`);
+}
+
 // ---------------------------------------------------------------- Nexora M2-M4 menu
 // One searchable list of the Nexora engine commands (routing, knowledge, learning, policies). None of them
 // calls a model provider. Owner actions ask for a modal confirmation before --yes is passed.
@@ -419,6 +460,7 @@ function activate(context) {
   reg("agentforge.runTask", runTask);
   reg("agentforge.resume", resume);
   reg("agentforge.cancelTask", cancelTask);
+  reg("agentforge.runWorkflow", runWorkflow);
   reg("agentforge.refresh", () => tree.refresh());
   reg("agentforge.showTask", showTask);
   reg("agentforge.openWorktree", openWorktree);
