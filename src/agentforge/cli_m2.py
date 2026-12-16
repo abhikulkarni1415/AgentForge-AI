@@ -191,6 +191,120 @@ def cmd_index(args) -> int:
         idx.close()
 
 
+# --- context lifecycle (Phase 7 / 10A) ---
+
+
+def cmd_context(args) -> int:
+    from .ledger import Ledger
+    from .lifecycle import (
+        CheckpointError,
+        Lifecycle,
+        Policy,
+        load_checkpoint,
+        make_checkpoint,
+        resume_plan,
+        resume_prompt,
+        save_checkpoint,
+        validate_checkpoint,
+    )
+    from .workspace import GitError, git
+
+    root = _root(args)
+    cfg = Config.load(root)
+    try:
+        policy = Policy.from_config(cfg)
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
+    lc = Lifecycle.load(cfg.state_dir, args.key, policy)
+    if args.action == "status":
+        _print_json(lc.status())
+        return 0
+    if args.action == "auto":
+        if args.value not in ("on", "off"):
+            sys.exit("error: `context auto` needs on or off")
+        lc.policy.auto = args.value == "on"
+        lc.save(cfg.state_dir)
+        print(f"auto-compaction {args.value} for {args.key}")
+        return 0
+    if args.action == "simulate":
+        if not args.value:
+            sys.exit("error: `context simulate` needs a JSON file of turns")
+        turns = json.loads(Path(args.value).read_text(encoding="utf-8"))
+        sim = Lifecycle(key="simulation", ownership=args.ownership, policy=policy)
+        for t in turns:
+            act = sim.observe(
+                t["turn"], t.get("used"), t.get("limit"), t.get("provenance", "reported"), t.get("native")
+            )
+            if act["action"] == "checkpoint_and_compact":
+                sim.record_compaction(t["turn"], t.get("used") or 0, act["target_tokens"], f"turn-{t['turn']}")
+                sim.validated(True, t["turn"])
+            print(f"turn {t['turn']}: {act['action']} ({act['reason']})")
+        print(f"final state: {sim.state}")
+        return 0
+    led = Ledger(cfg.db_path)
+    try:
+        head = git(root, "rev-parse", "HEAD").strip()
+        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    except GitError:
+        head = branch = None
+    if args.action == "compact":
+        if not args.objective:
+            sys.exit("error: `context compact` needs --objective (and ideally --next)")
+        try:
+            files = [f for f in git(root, "diff", "--name-only", "-z", "HEAD").split("\0") if f] if head else []
+        except GitError:
+            files = []
+        cp = make_checkpoint(
+            args.key,
+            objective=args.objective,
+            requirements=args.requirement or [],
+            approvals=args.approval or [],
+            branch=branch,
+            head=head,
+            worktree=str(root),
+            changed_files=files,
+            verified_facts=args.fact or [],
+            hypotheses=args.hypothesis or [],
+            pending_tasks=args.pending or [],
+            next_step=args.next,
+        )
+        try:
+            info = save_checkpoint(led, cfg.state_dir, cp)
+        except CheckpointError as exc:
+            lc.state = "paused"
+            lc.save(cfg.state_dir)
+            sys.exit(f"error: {exc}; the session is paused and nothing was discarded")
+        lc.last_checkpoint = {"version": info["version"], "sha256": info["sha256"][:16]}
+        lc.record_compaction(len(lc.turns), 0, 0, json.dumps(cp, sort_keys=True, default=str), "estimated")
+        lc.validated(True, len(lc.turns))
+        lc.save(cfg.state_dir)
+        print(f"checkpoint v{info['version']} saved ({info['path']})")
+        if lc.ownership == "provider":
+            print("provider-owned session: start a fresh session and paste `agentforge context resume` output")
+        return 0
+    if args.action == "resume":
+        try:
+            cp, meta = load_checkpoint(led, args.key, args.version)
+        except CheckpointError as exc:
+            sys.exit(f"error: {exc}")
+        issues = validate_checkpoint(
+            cp, meta, repo_head=head, worktree_exists=Path(cp.get("worktree") or root).exists()
+        )
+        if issues and not (args.accept_stale and all(i.startswith("stale") for i in issues)):
+            for i in issues:
+                print(f"blocked: {i}", file=sys.stderr)
+            return 1
+        plan = resume_plan(led, cp, meta)
+        if plan["status"] == "already_resumed" and not args.force:
+            print(f"{plan['marker']} was already resumed; use --force to print the prompt again")
+            return 0
+        print(plan.get("prompt") or resume_prompt(cp))
+        lc.state = "normal"
+        lc.save(cfg.state_dir)
+        return 0
+    sys.exit(f"error: unknown action {args.action}")
+
+
 def register(sub) -> None:
     m = sub.add_parser("models", help="model registry: list, refresh, add, enable, disable, deprecate")
     m.add_argument(
@@ -228,3 +342,19 @@ def register(sub) -> None:
     ix.add_argument("--max-lines", type=int, default=60)
     ix.add_argument("--json", action="store_true")
     ix.set_defaults(fn=cmd_index)
+    cx = sub.add_parser("context", help="context lifecycle: status, auto on|off, compact, resume, simulate")
+    cx.add_argument("action", choices=["status", "auto", "compact", "resume", "simulate"])
+    cx.add_argument("value", nargs="?", help="auto: on|off; simulate: JSON file of turns")
+    cx.add_argument("--key", default="default", help="session key")
+    cx.add_argument("--ownership", default="nexora", choices=["nexora", "provider"])
+    cx.add_argument("--objective")
+    cx.add_argument("--requirement", action="append")
+    cx.add_argument("--approval", action="append")
+    cx.add_argument("--fact", action="append")
+    cx.add_argument("--hypothesis", action="append")
+    cx.add_argument("--pending", action="append")
+    cx.add_argument("--next")
+    cx.add_argument("--version", type=int)
+    cx.add_argument("--accept-stale", action="store_true")
+    cx.add_argument("--force", action="store_true")
+    cx.set_defaults(fn=cmd_context)
