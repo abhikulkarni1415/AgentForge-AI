@@ -398,3 +398,15 @@ Object.assign(module.exports, { suggestTestCommand });
 // whitespace errors only. The independent review remains the main check.
 const NO_TEST_CHECK = "git diff --check";
 Object.assign(module.exports, { NO_TEST_CHECK });
+
+// Auto mode: does this message ask for a change (a Task) rather than an answer (read-only)? Plain-word check on
+// the request; questions ("what", "why", "how", "?") stay read-only even when they mention a change verb.
+const CHANGE_WORDS =
+  /\b(create|write|add|fix|change|update|edit|implement|refactor|remove|delete|rename|make|generate|build|move|replace|convert|insert|append|banav\w*|kar\w*|tayar\w*|lih\w*|badal\w*)\b/i;
+const QUESTION = /^\s*(what|why|how|where|which|who|when|is|are|does|do|can|could|should|explain|show|list|tell|kay|ka|kasa|kuthe)\b|\?\s*$/i;
+function wantsChange(text) {
+  const t = String(text || "");
+  if (QUESTION.test(t)) return false;
+  return CHANGE_WORDS.test(t);
+}
+Object.assign(module.exports, { wantsChange });

@@ -251,3 +251,38 @@ test("an empty test box uses the project's own test command when one is found", 
   assert.match(none.files[f2], /acceptance = \["git diff --check"\]/);
   assert.ok(c2.session().messages.some((m) => m.role === "system" && m.text.includes("independent review")));
 });
+
+test("auto mode: questions stay read-only, change requests run as a Task and are applied when verified", async () => {
+  assert.ok(lib.wantsChange("create docs/USAGE.md with install steps"));
+  assert.ok(lib.wantsChange("README madhe install section add kar"));
+  assert.ok(!lib.wantsChange("how do I add a provider?"));
+  assert.ok(!lib.wantsChange("what does runner.py do"));
+
+  const host = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
+  host.suggestTest = () => null;
+  const applied = [];
+  host.applyTask = async (id, auto) => applied.push([id, auto]);
+  const c = new ChatController(host);
+  await c.send("create docs/USAGE.md", "auto", "auto", "");
+  assert.strictEqual(host.calls[0].args[0], "run");
+  const id = Object.keys(host.files)[0].split("/").pop().replace(/\.toml$/, "");
+  assert.deepStrictEqual(applied, [[id, true]]);
+
+  const failed = fakeHost({ replies: [{ code: 2, out: "x: failed" }, USAGE] });
+  failed.suggestTest = () => null;
+  const none = [];
+  failed.applyTask = async (i) => none.push(i);
+  await new ChatController(failed).send("create docs/USAGE.md", "auto", "auto", "");
+  assert.deepStrictEqual(none, []);
+
+  const q = fakeHost({ replies: [CHAT_OK("claude", "s"), USAGE] });
+  q.applyTask = async () => assert.fail("a question must not apply anything");
+  await new ChatController(q).send("what does this project do?", "auto", "auto", "");
+  assert.strictEqual(q.calls[0].args[0], "chat");
+});
+
+test("task mode never applies by itself", async () => {
+  const host = fakeHost({ replies: [{ code: 0, out: "x: awaiting_approval" }, USAGE] });
+  host.applyTask = async () => assert.fail("Task mode needs the Apply click");
+  await new ChatController(host).send("fix it", "auto", "task", "pytest -q");
+});

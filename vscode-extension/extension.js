@@ -282,10 +282,11 @@ async function setupMcp() {
 
 // Apply a verified task: merge its branch into the branch checked out in this folder. The owner confirms in a
 // modal dialog; only then is --yes passed. Nothing is pushed.
-async function applyTask(t) {
+async function applyTask(t, auto = false) {
   const id = typeof t === "string" ? t : t && t.id;
   if (!id) return vscode.window.showWarningMessage("Pick a verified task in the task list.");
-  const ok = await vscode.window.showWarningMessage(
+  // Auto mode in the chat panel is the owner's standing consent, so it skips the dialog. Everything else asks.
+  const ok = auto === true ? "Apply" : await vscode.window.showWarningMessage(
     `Apply task "${id}"? Its branch agentforge/${id} is merged into the branch checked out in this folder. ` +
       "Nothing is pushed. To undo: git reset --merge ORIG_HEAD",
     { modal: true },

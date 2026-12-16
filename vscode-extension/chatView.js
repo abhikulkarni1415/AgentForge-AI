@@ -58,6 +58,7 @@ class ChatViewProvider {
         if (self.view) self.view.webview.postMessage(msg);
       },
       projectState: () => (self.root() ? self.projectState(self.root()) : "off"),
+      applyTask: (id, auto) => vscode.commands.executeCommand("agentforge.applyTask", id, auto === true),
       suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root()) : null),
       writeFile: (rel, text) => {
         const file = path.join(self.root(), rel);
@@ -304,6 +305,7 @@ class ChatViewProvider {
         <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
         <select id="mode" title="Mode">
           <option value="ask">Ask · read-only</option>
+          <option value="auto">Auto · answer or change + apply</option>
           <option value="plan">Plan · across repos</option>
           <option value="task">Task · isolated worktree</option>
         </select>

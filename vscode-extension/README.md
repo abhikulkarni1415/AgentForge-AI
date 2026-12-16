@@ -28,6 +28,11 @@ icon in the left activity bar → Open AgentForge Chat.
     verified, click **Apply to my folder**: after you confirm, the branch is merged into the branch checked out in
     your folder. Nothing is pushed; `git reset --merge ORIG_HEAD` undoes it. Apply refuses when your folder has
     uncommitted changes, and a merge conflict leaves your folder unchanged. In a workspace, Task makes a plan first.
+  - **Auto · answer or change + apply**: a question gets a read-only answer (like Ask). A request to change
+    something ("create docs/USAGE.md", "fix the login bug") runs as a Task and, once it is verified (tests and
+    independent review passed), is applied to your folder without another click. Choosing Auto is your standing
+    consent for that merge; nothing is pushed, a failed or unreviewed task is never applied, and
+    `git reset --merge ORIG_HEAD` undoes the last apply. Questions start with what/why/how/… or end with "?".
 - **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
   Follow-up messages continue the same provider conversation.
 - **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and

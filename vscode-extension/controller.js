@@ -155,6 +155,15 @@ class ChatController {
     if (slash) return this.slash(slash, provider, test);
     if (mode === "plan") return this.plan(text);
     if (mode === "task") return this.task(text, test);
+    if (mode === "auto") {
+      // Questions get a read-only answer. A request to change something runs as a Task in a worktree and, once
+      // verified (tests and independent review), is applied to the folder without another click. Choosing Auto
+      // is the owner's standing consent for that merge; nothing is ever pushed.
+      if (!lib.wantsChange(text)) return this.ask(text, provider);
+      if (this.host.projectState() === "workspace") return this.plan(text);
+      this._add({ role: "system", text: "Auto: this asks for a change, so it runs as a Task and is applied when verified." });
+      return this.task(text, test, true);
+    }
     return this.ask(text, provider);
   }
 
@@ -312,7 +321,7 @@ class ChatController {
     await this.refreshUsage();
   }
 
-  async task(text, test) {
+  async task(text, test, autoApply = false) {
     if (this.host.projectState() === "workspace") return this.plan(text);
     if (!String(test || "").trim() && this.host.suggestTest) {
       const guess = this.host.suggestTest();
@@ -338,16 +347,16 @@ class ChatController {
     }
     this._add({ role: "user", text, mode: "task" });
     const file = this.host.writeFile(`.agentforge/tasks/${spec.id}.toml`, spec.body);
-    return this.runFile(file, false, spec.id);
+    return this.runFile(file, false, spec.id, autoApply);
   }
 
-  async runFile(path, multi, taskId) {
+  async runFile(path, multi, taskId, autoApply = false) {
     if (this.current) return;
     const args = multi ? ["workspace", "run", path] : ["run", path];
-    return this._runShown(args, multi ? "workspace run" : "task", taskId);
+    return this._runShown(args, multi ? "workspace run" : "task", taskId, autoApply);
   }
 
-  async _runShown(args, label, taskId) {
+  async _runShown(args, label, taskId, autoApply = false) {
     this._begin(label);
     const live = this._add({ role: "log", text: "" });
     this.current = this.host.run(args, {
@@ -371,8 +380,12 @@ class ChatController {
               "them into your checked-out branch (nothing is pushed), or review the branch first."
             : "Verified. Review the branch `agentforge/…` and merge it yourself."
           : "The run stopped before it was verified. The log above says why; resume it from the task list.",
-        ...(ok && taskId ? { actions: [{ label: "Apply to my folder", message: { type: "applyTask", id: taskId } }] } : {}),
+        ...(ok && taskId && !autoApply ? { actions: [{ label: "Apply to my folder", message: { type: "applyTask", id: taskId } }] } : {}),
       });
+    if (ok && taskId && autoApply && this.host.applyTask) {
+      this._add({ role: "system", text: `Auto: applying \`agentforge/${taskId}\` to your folder (no push).` });
+      await this.host.applyTask(taskId, true);
+    }
     this.host.post({ type: "refreshTasks" });
     await this.refreshUsage();
   }

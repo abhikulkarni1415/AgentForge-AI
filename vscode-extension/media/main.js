@@ -215,7 +215,7 @@
     if (e.key === "Escape" && state.busy) vscode.postMessage({ type: "stop" });
   });
   $("#mode").addEventListener("change", () => {
-    $(".composer .test").classList.toggle("on", $("#mode").value === "task" && state.projectState !== "workspace");
+    $(".composer .test").classList.toggle("on", ["task", "auto"].includes($("#mode").value) && state.projectState !== "workspace");
     vscode.setState({ ...vscode.getState(), mode: $("#mode").value });
   });
   $("#provider").addEventListener("change", () => vscode.setState({ ...vscode.getState(), provider: $("#provider").value }));
