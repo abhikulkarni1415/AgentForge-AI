@@ -6,6 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const Module = require("module");
+const vm = require("node:vm");
 const lib = require("../lib");
 
 // ---------------------------------------------------------------- pure helpers
@@ -58,7 +59,7 @@ function mockVscode(rootDir, settings) {
   let provider;
   class EventEmitter { constructor() { this.event = () => {}; } fire() {} }
   const mock = {
-    registered, status, lines, get provider() { return provider; },
+    registered, status, lines, contentProviders: {}, get provider() { return provider; },
     api: {
       EventEmitter,
       TreeItem: class { constructor(label, state) { this.label = label; this.state = state; } },
@@ -74,6 +75,7 @@ function mockVscode(rootDir, settings) {
         getConfiguration: () => ({ get: (k) => settings[k] }),
         onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
         createFileSystemWatcher: () => ({ onDidCreate() {}, onDidDelete() {}, dispose() {} }),
+        registerTextDocumentContentProvider: (scheme, p) => { mock.contentProviders[scheme] = p; return { dispose() {} }; },
       },
       window: {
         createOutputChannel: () => ({ show() {}, append: (s) => lines.push(s), appendLine: (s) => lines.push(s + "\n"), dispose() {} }),
@@ -125,6 +127,28 @@ test("activate registers every contributed command and shows the off state", () 
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
   for (const c of pkg.contributes.commands) assert.ok(mock.registered.has(c.command), c.command);
   assert.match(mock.status.text, /AgentForge: off/);
+  // The diff view reads files at a git revision through its own read-only document scheme.
+  assert.ok(mock.registered.has("agentforge.openDiff"));
+  assert.ok(mock.contentProviders["agentforge-git"]);
+  ext.deactivate();
+});
+
+test("agentforge-git documents show a file at a revision, empty when it does not exist there", async () => {
+  const { execFileSync } = require("child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-"));
+  const g = (...a) => execFileSync("git", a, { cwd: dir });
+  g("init", "-q");
+  g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base");
+  fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+  g("add", "a.txt");
+  g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "a");
+  const mock = mockVscode(dir, { pythonPath: "", refreshSeconds: 0 });
+  const ext = loadExtension(mock);
+  ext.activate(fakeContext());
+  const p = mock.contentProviders["agentforge-git"];
+  const lib = require("../lib");
+  assert.strictEqual(await p.provideTextDocumentContent({ query: lib.gitQuery("HEAD", "a.txt") }), "hello\n");
+  assert.strictEqual(await p.provideTextDocumentContent({ query: lib.gitQuery("HEAD~1", "a.txt") }), "");
   ext.deactivate();
 });
 
@@ -155,8 +179,72 @@ test("panel HTML has a strict CSP and every element the script uses", () => {
   const ids = [...script.matchAll(/\$\("#([a-z-]+)/g)].map((m) => m[1]);
   assert.ok(ids.length > 10);
   for (const id of new Set(ids)) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
-  for (const w of ["Fetching", "Ebbing"]) assert.ok(html.includes(w));
+  assert.match(html, /class="composer-options"[\s\S]*id="provider"[\s\S]*class="composer-actions"[\s\S]*id="send"/);
+  assert.match(html, /id="model"[^>]*hidden disabled/);
+  assert.match(html, /id="effort"[^>]*hidden disabled/);
+  assert.match(html, /id="status-label" role="status"/);
   ext.deactivate();
+});
+
+test("composer shows available provider settings and keeps stop and send accessible", () => {
+  const elements = new Map();
+  function element() {
+    return {
+      value: "",
+      style: {},
+      dataset: {},
+      children: [],
+      listeners: {},
+      classList: { toggle() {} },
+      get options() { return [{ value: "auto" }, ...this.children]; },
+      appendChild(child) { this.children.push(child); },
+      querySelector: element,
+      addEventListener(event, listener) { this.listeners[event] = listener; },
+      dispatchEvent(event) { this.listeners[event.type]?.(event); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const find = (selector) => {
+    if (!elements.has(selector)) elements.set(selector, element());
+    return elements.get(selector);
+  };
+  const events = {};
+  const sent = [];
+  const vscode = { getState: () => ({}), setState() {}, postMessage: (message) => sent.push(message) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "media", "main.js"), "utf8"), {
+    acquireVsCodeApi: () => vscode,
+    document: { querySelector: find, querySelectorAll: () => [], createElement: element, addEventListener() {} },
+    window: { addEventListener: (type, handler) => { events[type] = handler; } },
+    Event,
+    clearInterval() {},
+    setInterval() {},
+  });
+  const post = (data) => events.message({ data });
+  post({ type: "state", projectState: "workspace", providers: [
+    { name: "codex", enabled: true, supported: true, model_select: true, efforts: ["low"] },
+  ] });
+  assert.ok(find("#model").hidden && find("#effort").hidden);
+  find("#provider").value = "codex";
+  find("#provider").listeners.change();
+  assert.ok(!find("#model").hidden && !find("#effort").hidden);
+  find("#model").value = "gpt-example";
+  find("#effort").value = "low";
+
+  post({ type: "busy", on: true, label: "Reviewing changes" });
+  assert.strictEqual(find("#status-label").textContent, "Reviewing changes");
+  assert.strictEqual(find("#send")["aria-label"], "Stop (Esc)");
+  find("#send").listeners.click();
+  assert.strictEqual(sent.at(-1).type, "stop");
+
+  post({ type: "busy", on: false });
+  assert.ok(find("#status").hidden);
+  assert.strictEqual(find("#send")["aria-label"], "Send (Enter)");
+  find("#mode").value = "ask";
+  find("#prompt").value = "Describe this file";
+  find("#send").listeners.click();
+  assert.strictEqual(sent.at(-1).type, "send");
+  assert.strictEqual(sent.at(-1).model, "gpt-example");
+  assert.strictEqual(sent.at(-1).effort, "low");
 });
 
 test("CLI version check", () => {

@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const DONE = new Set(["awaiting_approval", "completed"]);
-const RESUMABLE = new Set(["paused", "running", "needs_review", "queued"]);
+const RESUMABLE = new Set(["paused", "running", "needs_review", "queued", "cancelled"]);
 const ICONS = {
   awaiting_approval: "pass",
   completed: "check",
@@ -68,6 +68,66 @@ function describe(task) {
   return `${task.status} · in ${fmtTokens(task.input_tokens)} / out ${fmtTokens(task.output_tokens)}`;
 }
 
+// Buttons under a verified task in the chat. Applying writes uncommitted changes (Source Control); the owner commits.
+function verifiedActions(taskId) {
+  return [
+    { label: "Review changes", message: { type: "reviewChanges", id: taskId } },
+    { label: "Apply to my folder", message: { type: "applyTask", id: taskId } },
+    { label: "Choose files…", message: { type: "applyFiles", id: taskId } },
+  ];
+}
+
+// Rows of the changed-files card in the chat, from `agentforge changes --json`.
+function fileRows(rows) {
+  return (rows || []).map((r) => ({
+    path: String(r.path),
+    added: r.added === null || r.added === undefined ? null : Number(r.added),
+    deleted: r.deleted === null || r.deleted === undefined ? null : Number(r.deleted),
+  }));
+}
+
+// The review picker: actions first, then one row per file (picking a file opens its diff).
+function reviewItems(id, rows) {
+  const n = rows.length;
+  return [
+    { label: "$(check-all) Accept all", description: `${n} file(s) as uncommitted changes, nothing committed`, action: "all" },
+    { label: "$(checklist) Accept chosen files…", description: "pick files, the rest stay out", action: "some" },
+    { label: "$(close) Reject", description: `leave your folder as it is (branch agentforge/${id} is kept)`, action: "reject" },
+    { label: "", kind: -1 },
+    ...rows.map((r) => ({
+      label: `$(diff) ${r.path}`,
+      description: r.added === null || r.added === undefined ? "binary" : `+${r.added} -${r.deleted}`,
+      action: "diff",
+      path: r.path,
+      binary: r.added === null || r.added === undefined,
+    })),
+  ];
+}
+
+// Query of an "agentforge-git:" document: a file at a git revision (empty when the file does not exist there).
+function gitQuery(ref, file) {
+  return `ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(file)}`;
+}
+
+function parseGitQuery(q) {
+  const out = {};
+  for (const part of String(q || "").split("&")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i)] = decodeURIComponent(part.slice(i + 1));
+  }
+  return out;
+}
+
+// Quick-pick rows for per-file accept, from `agentforge changes --json`.
+function changeItems(rows) {
+  return rows.map((r) => ({
+    label: r.path,
+    description: r.added === null || r.added === undefined ? "binary" : `+${r.added} -${r.deleted}`,
+    path: r.path,
+    picked: true,
+  }));
+}
+
 function contextValue(task) {
   if (RESUMABLE.has(task.status) && !task.id.includes("--")) return "resumable";
   if (DONE.has(task.status) && task.branch && !task.id.includes("--")) return "worktree-applicable";
@@ -78,7 +138,27 @@ function anyRunning(tasks) {
   return tasks.some((t) => t.status === "running");
 }
 
+// Add the model and effort choices the panel's pickers offer, from `providers registry --json` (capabilities)
+// and `models list --json` (model registry). Unknown or missing data leaves the pickers off, never guessed.
+const DEFAULT_EFFORTS = ["low", "medium", "high"];
+function withPickers(rows, registry, models) {
+  const caps = new Map((Array.isArray(registry) ? registry : []).map((r) => [r.name, r.capabilities || {}]));
+  const list = Array.isArray(models) ? models : [];
+  return rows.map((r) => {
+    const c = caps.get(r.name) || {};
+    const eff = c["reasoning.effort"] || {};
+    const sel = c["model.select"] || {};
+    const efforts = eff.status === "supported" ? (eff.values && eff.values.length ? eff.values : DEFAULT_EFFORTS) : [];
+    const ids = list
+      .filter((m) => m.provider === r.name && m.enabled !== false && m.lifecycle !== "retired")
+      .map((m) => m.model_id || m.id)
+      .filter(Boolean);
+    return { ...r, efforts, model_select: sel.status === "supported", models: [...new Set(ids)] };
+  });
+}
+
 module.exports = {
+  withPickers,
   DONE,
   ICONS,
   RESUMABLE,
@@ -87,12 +167,13 @@ module.exports = {
   childGitRepos,
   cliArgs,
   contextValue,
+  changeItems,
+  verifiedActions,
   describe,
   fmtTokens,
   isMultiRepoTask,
   projectState,
-  pythonCommand,
-};
+  pythonCommand, fileRows, reviewItems, gitQuery, parseGitQuery };
 
 // ---------------------------------------------------------------- chat panel helpers
 // Forge-themed status words shown while a provider is working.
@@ -124,6 +205,17 @@ const SLASH = {
   "/status": "Show AgentForge tasks",
   "/usage": "Show token use per provider",
   "/providers": "Show and connect providers",
+  "/mcp": "Manage MCP servers and call tools",
+  "/plugins": "Manage project plugins",
+  "/skills": "Inspect and manage skills",
+  "/agents": "Inspect and manage agents",
+  "/models": "Inspect and manage models",
+  "/context": "Inspect context and checkpoints",
+  "/memory": "Recall and manage project memory",
+  "/knowledge": "Inspect the persistent project knowledge",
+  "/compact": "Save a context checkpoint",
+  "/resume": "Recover a context checkpoint",
+  "/diagnostics": "Show runtime and enabled intelligence stages",
 };
 
 function parseSlash(text) {
@@ -141,7 +233,7 @@ function tomlString(s) {
   return JSON.stringify(String(s)); // a JSON string is a valid TOML basic string
 }
 
-function taskToml(objective, acceptance, now = Date.now()) {
+function taskToml(objective, acceptance, now = Date.now(), { review = true } = {}) {
   const id = `${slug(objective, 30)}-${now.toString(36).slice(-5)}`;
   const tests = (Array.isArray(acceptance) ? acceptance : [acceptance]).map((c) => String(c).trim()).filter(Boolean);
   if (!tests.length) throw new Error("A task needs at least one test command that proves it works.");
@@ -150,6 +242,8 @@ function taskToml(objective, acceptance, now = Date.now()) {
     `id = ${tomlString(id)}`,
     `objective = ${tomlString(objective)}`,
     `acceptance = [${tests.map(tomlString).join(", ")}]`,
+    // The owner's setting "agentforge.independentReview" = false: tests/gates only, no second-provider review.
+    ...(review ? [] : ["require_review = false"]),
     "",
   ].join("\n");
   return { id, body };
@@ -222,8 +316,12 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = pr
       out += s;
       if (onData) onData(s);
     };
-    proc.stdout.on("data", feed);
-    proc.stderr.on("data", feed);
+    for (const stream of [proc.stdout, proc.stderr]) {
+      if (stream.setEncoding) stream.setEncoding("utf8");
+      stream.on("data", feed);
+    }
+    // A child can exit before it finishes reading stdin. Its exit status and stderr report the failure.
+    if (proc.stdin.on) proc.stdin.on("error", () => {});
     proc.on("error", (err) => resolve({ code: 1, out: `Could not start ${command}: ${err.message}` }));
     proc.on("close", (code) => resolve({ code: killed || code === null ? 130 : code, out }));
     if (input !== undefined) proc.stdin.end(input);
@@ -235,7 +333,9 @@ function spawnCli(spawn, command, argv, { cwd, env, input, onData, platform = pr
     killed = true;
     if (platform === "win32" && proc.pid) {
       try {
-        spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        const terminate = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"]);
+        terminate.on("error", () => proc.kill());
+        terminate.on("close", (code) => { if (code !== 0) proc.kill(); });
         return;
       } catch {
         /* fall through */
@@ -301,6 +401,10 @@ const NEXORA_ACTIONS = [
   { group: "M2 · Core", id: "index-search", label: "Search index", detail: "Find code in the local index", args: ["index", "search"], input: { prompt: "Search for", placeholder: "parse_config" }, inputSpread: true },
   { group: "M2 · Core", id: "context", label: "Context status", detail: "Context size and compaction state", args: ["context", "status"] },
   { group: "M2 · Core", id: "memory", label: "Recall memory", detail: "Search project memory", args: ["memory", "recall"], input: { prompt: "Recall about", placeholder: "database" }, inputSpread: true },
+  { group: "M2 · Core", id: "permissions", label: "Permission rules", detail: "Web/MCP/sandbox rules and which providers honour them", args: ["permissions"] },
+  { group: "M2 · Core", id: "mcp-servers", label: "MCP servers (client)", detail: "External MCP servers in [mcp_servers]", args: ["mcp-client", "servers"] },
+  { group: "M2 · Core", id: "mcp-tools", label: "MCP server tools", detail: "Starts the server and lists its tools (no model call)", args: ["mcp-client", "tools"], input: { prompt: "Server name", placeholder: "docs" } },
+  { group: "M2 · Core", id: "artifacts", label: "Artifacts", detail: "Every file Nexora created, with versions", args: ["artifact", "list"] },
   // M3 knowledge core
   { group: "M3 · Knowledge", id: "graph-status", label: "Knowledge graph status", args: ["graph", "status"] },
   { group: "M3 · Knowledge", id: "graph-update", label: "Update knowledge graph", detail: "Local, no call", args: ["graph", "update"] },
@@ -369,6 +473,12 @@ function missingNexora(out) {
 
 Object.assign(module.exports, { NEXORA_ACTIONS, nexoraArgs, missingNexora });
 
+// A workflow run id the CLI accepts (letters, digits, '.', '_' or '-', at most 80).
+function workflowRunId(name, now) {
+  return `${String(name).replace(/[^\w.-]/g, "-").slice(0, 40)}-${Number(now).toString(36)}`;
+}
+Object.assign(module.exports, { workflowRunId });
+
 // A test command that fits the open project, for when the Task test box is empty. Only commands the project
 // itself defines or clearly uses; null when nothing fits (the owner must then type one).
 // `available(tool)` says whether a tool can run on this machine ("pytest", "npm", "cargo", "go"); a command whose
@@ -405,7 +515,7 @@ Object.assign(module.exports, { NO_TEST_CHECK });
 // Auto mode: does this message ask for a change (a Task) rather than an answer (read-only)? Plain-word check on
 // the request; questions ("what", "why", "how", "?") stay read-only even when they mention a change verb.
 const CHANGE_WORDS =
-  /\b(create|write|add|fix|change|update|edit|implement|refactor|remove|delete|rename|make|generate|build|move|replace|convert|insert|append|banav\w*|kar\w*|tayar\w*|lih\w*|badal\w*)\b/i;
+  /\b(create|write|add|fix|change|update|edit|implement|refactor|remove|delete|rename|make|generate|build|move|replace|convert|insert|append|save|banav\w*|kar\w*|tayar\w*|lih\w*|badal\w*)\b/i;
 const QUESTION = /^\s*(what|why|how|where|which|who|when|is|are|does|do|can|could|should|explain|show|list|tell|kay|ka|kasa|kuthe)\b|\?\s*$/i;
 function wantsChange(text) {
   const t = String(text || "");
@@ -414,23 +524,55 @@ function wantsChange(text) {
 }
 Object.assign(module.exports, { wantsChange });
 
-// Artifact fast path: a request to create ONE new text-based file (txt, md, json, csv, html). Content inside a
-// fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
+// Artifact fast path: a request to create ONE new file (txt, md, json, csv, html, xml, svg, yaml, mermaid, and
+// docx/xlsx/pptx/pdf with the optional office extra). Content inside a fenced block is the user's own and is written as-is (no provider call); otherwise one provider call writes it.
 // Edits of existing files, code files and several files stay a Task.
-const ARTIFACT_FILE = /(?:^|[\s"'`(])((?:[\w.-]+[\\/])*[\w.-]+\.(?:txt|md|markdown|json|csv|html?))(?=$|[\s"'`),:;!?]|\.(?:\s|$))/gi;
+const ARTIFACT_EXTENSION = /\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf)$/i;
+const FILE_REFERENCE = /"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`|(?:^|[\s(])([^\s"'`(),:;!?]+\.[a-z0-9]+)(?=$|[\s),:;!?]|\.(?:\s|$))/giu;
+const SPACED_PATH = /(?:^|[\s(])[^\s"'`()]+[/\\][^\s"'`()]+[ \t]+[^\n"'`()]+\.(?:txt|md|markdown|json|csv|html?|xml|svg|ya?ml|mmd|mermaid|docx|xlsx|pptx|pdf)\b/i;
 const CREATE_WORDS = /\b(create|write|make|generate|new|save|banav\w*|tayar\w*|lih\w*)\b/i;
 const EDIT_WORDS = /\b(fix|change|update|edit|refactor|remove|delete|rename|move|replace|insert|append|modify|badal\w*)\b/i;
-const CODE_FILE = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|toml|ya?ml|sql|css|sh|ps1)\b/i;
-function artifactRequest(text) {
-  const t = String(text || "");
-  const fence = t.match(/```[^\n`]*\n([\s\S]*?)\n?```/);
+const CODE_FILE = /\.(py|js|ts|tsx|jsx|java|cs|go|rs|rb|php|c|cpp|h|toml|sql|css|sh|ps1)\b/i;
+function literalArtifact(text) {
+  const start = /^([`]{3,}|~{3,})[^`\r\n]*\r?\n/.exec(text.trimStart());
+  if (!start) return null;
+  const lines = text.trimStart().slice(start[0].length).split("\n");
+  while (lines.length && !lines.at(-1).trim()) lines.pop();
+  if (lines.pop()?.trimEnd() !== start[1] || lines.some((line) => line.trimEnd() === start[1])) return null;
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
+function artifactPrompt(t) {
+  const fence = /^(?:`{3,}|~{3,})[^`\r\n]*\r?$/m.exec(t);
   const head = fence ? t.slice(0, fence.index) : t;
   if (!wantsChange(head) || !CREATE_WORDS.test(head) || EDIT_WORDS.test(head) || CODE_FILE.test(head)) return null;
-  const files = [...new Set([...head.matchAll(ARTIFACT_FILE)].map((m) => m[1].replace(/\\/g, "/")))];
-  if (files.length !== 1) return null;
-  return { path: files[0], content: fence ? fence[1] + "\n" : null };
+  if (/\b(?:files|both)\b/i.test(head)) return null;
+  const references = [...head.matchAll(FILE_REFERENCE)].map((m) => m.slice(1).find(Boolean));
+  const files = [...new Set(references.filter((name) => /\.[a-z0-9]+$/i.test(name)).map((name) => name.replace(/\\/g, "/")))];
+  if (files.length > 1) return null;
+  const unquoted = head.replace(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g, "");
+  return { head, fence, files, spaced: SPACED_PATH.test(unquoted) };
 }
-Object.assign(module.exports, { artifactRequest });
+
+function artifactRequest(text) {
+  const t = String(text || "");
+  const prompt = artifactPrompt(t);
+  if (!prompt || prompt.spaced) return null;
+  const { head, fence, files } = prompt;
+  const path = files[0] || (/\b(?:create|write|make|generate)\s+(?:(?:a|one|new)\s+)*readme\b/i.test(head) ? "README.md" : "");
+  if (!ARTIFACT_EXTENSION.test(path)) return null;
+  return { path, content: fence ? literalArtifact(t.slice(fence.index)) : null };
+}
+
+function missingArtifactPath(text) {
+  const prompt = artifactPrompt(String(text || ""));
+  if (!prompt) return false;
+  if (prompt.spaced) return true;
+  if (prompt.files.length) return false;
+  return /\b(?:create|write|make|generate|save)\s+(?:(?:a|one|new|an?|the|markdown|text|html|json|csv)\s+)*file\b/i.test(prompt.head)
+    || /\b(?:create|write|make|generate|save)\s+(?:a|an|one|new)\b[^\n.?!]*\b(?:html|markdown|csv|svg)\b/i.test(prompt.head);
+}
+Object.assign(module.exports, { artifactRequest, literalArtifact, missingArtifactPath, ARTIFACT_EXTENSION });
 
 // A request that only touches documentation (Markdown, text, README, docs/) needs no project test run.
 function docsOnly(text) {

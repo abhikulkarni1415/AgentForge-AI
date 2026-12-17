@@ -37,10 +37,93 @@ author step that failed or was interrupted is never resumed. The review always r
 
 Quota, sign-in and timeout errors pause the task; `agentforge resume <id>` continues from the last checkpoint.
 
-When a task is verified, `agentforge apply <id> --yes` merges its branch into the branch checked out in your
-folder (the VS Code panel shows this as **Apply to my folder**). It is the owner's merge: it needs `--yes`, is not
-offered to agents over MCP, never pushes, refuses uncommitted changes in your folder, and aborts cleanly on a
-conflict. `git reset --merge ORIG_HEAD` undoes it.
+When a task is verified, `agentforge apply <id> --yes` writes its changes into your folder as **uncommitted
+changes** (the VS Code panel shows this as **Apply to my folder**). Nothing is committed and nothing is pushed: the
+changes show in your editor's Source Control (changed files as modified, new files as untracked), and you review and
+commit them yourself. Apply needs `--yes`, is not offered to agents over MCP, keeps your own unrelated edits, and is
+all or nothing: if the changes do not apply cleanly (you edited the same lines), nothing changes.
+`agentforge unapply <id> --yes` takes them back out again (refused when you edited those files since; then use Source
+Control's Discard). The old behaviour, a merge commit, is `apply --commit` or `[apply] mode = "commit"` in
+`.agentforge/config.toml`; unapply of such a commit removes it while it is your newest commit (`git reset --keep`) and
+reverts it after newer commits.
+
+To take only part of a task, `agentforge changes <id>` lists its files with line counts and
+`agentforge apply <id> --yes --files <path> ...` brings in just those (all or nothing: if one file does
+not apply cleanly, nothing changes). `agentforge checkpoints <id>` lists the commit of each attempt. VS Code: **Choose
+files…** under a verified task, **Undo apply** after an apply, and both in the task list. **Review changes** shows
+each changed file in VS Code's diff editor (your branch on the left, the task on the right) with Accept all, Accept
+chosen files and Reject; the chat also lists the changed files of a verified task, and a click opens the diff.
+
+`agentforge cancel <id>` stops a task. A background run (started over MCP) ends at once together with its provider
+processes; a run in another terminal stops before its next step. The task becomes `cancelled`, its branch and
+worktree are kept, and `agentforge resume <id>` continues it. VS Code: **Cancel Task** in the task list, or Stop
+while a task runs. MCP clients get `agentforge_cancel`.
+
+Project permission rules in `.agentforge/config.toml` apply to every provider run (tasks, chat, ask, plan,
+artifact generation):
+
+```toml
+[permissions]
+web = "deny"          # no web search/fetch: Claude --disallowedTools WebFetch WebSearch, Codex -c web_search="disabled"
+mcp = "deny"          # no MCP servers: Claude --strict-mcp-config (Codex has no per-run switch, so it is skipped)
+sandbox = "required"  # file-changing runs only on a provider with an OS command sandbox (Codex --sandbox)
+```
+
+A provider that cannot enforce a rule is never chosen, and naming it explicitly is refused; nothing is emulated.
+`agentforge permissions` shows the rules and which providers can honour them. Defaults (`allow`, `allow`,
+`provider`) keep the previous behaviour.
+
+Provider features for one chat message, each passed through a documented CLI option and only to a provider that
+declares it (`agentforge providers registry` shows `input.image`, `output.json_schema`, `session.fork`,
+`budget.max_usd`, `tools.web_search`). With Auto, routing picks a provider that has the feature; a named provider
+without it is refused.
+
+```bash
+agentforge chat "what is wrong in this screenshot?" --image shot.png      # Codex --image
+agentforge chat "list the endpoints" --json-schema schema.json           # Claude --json-schema, Codex --output-schema
+agentforge chat "latest release notes of X?" --search                    # Codex web_search="live"; Claude WebSearch
+agentforge chat "try another approach" --resume <id> --fork              # Claude --fork-session
+agentforge chat "summarize" --max-budget-usd 0.20                        # Claude --max-budget-usd
+```
+
+VS Code: the **web** checkbox and the image button beside the send button.
+
+`agentforge artifact` also creates XML, SVG, YAML and Mermaid (`.mmd`) files and zips:
+`agentforge artifact zip dist/src.zip src README.md` packs tracked files only, with fixed timestamps.
+XML/SVG refuse DTDs and entity declarations; SVG refuses scripts and event handlers. YAML is fully checked when
+PyYAML is installed, otherwise only basically (`validation: basic`); Mermaid gets a basic check.
+`--replace` makes a new version of an existing tracked file; `agentforge artifact list` shows every version.
+
+Office files (DOCX, XLSX, PPTX, PDF) need the optional extra: `pip install "agentforge-kernel[office]"`
+(python-docx, openpyxl, python-pptx, reportlab; the core stays standard-library only). They are built from a small
+JSON spec, `agentforge artifact build report.docx --from spec.json`, or generated with one provider call
+(`artifact generate deck.pptx "five slides on ..."`), which returns the spec. No macros or embedded objects; xlsx
+cells that would run as formulas become text; PDF output is reproducible and gets a basic structural check.
+
+Workflows with agent steps run with `--agents` (they call providers):
+`agentforge workflow run bug-fix --agents --run-id fix-1 --inputs '{"request": "...", "acceptance": ["pytest -q"]}'`.
+An agent that may write files runs as a Task (own worktree and branch; later authored steps start from the previous
+one's commit); a read-only agent makes one routed provider call; the reviewer sees the run's combined diff and is
+never the provider that wrote it. Approval steps stop the run: `workflow resume ... --agents --approve <step>`.
+`--max-agent-steps` (default 8) caps the agent steps of one run. VS Code: **Run a Workflow with Agents**.
+
+External MCP servers (Nexora as an MCP client), configured by the owner:
+
+```toml
+[mcp_servers.docs]
+command = ["npx", "-y", "@acme/docs-mcp"]  # no shell
+env = ["DOCS_TOKEN"]                        # variables passed through; values are never read or logged
+allow_tools = ["search"]                    # optional allow-list
+```
+
+`agentforge mcp-client tools docs` lists the tools; `agentforge mcp-client call docs search --args '{"q": "x"}'`
+calls one. A tool the server does not mark read-only needs `--yes`; output is returned as data; `[permissions]
+mcp = "deny"` blocks the client too.
+
+Task hooks run the owner's commands: `[hooks] pre_task = [...]` (task worktree, before the run; a failure pauses
+the task before any provider call), `post_task = [...]` (after the run, with `AGENTFORGE_TASK_STATUS`),
+`post_apply = [...]` (project folder, after `agentforge apply`). Hooks come from the project config, like
+acceptance commands: only use a config you trust.
 
 ## Quick start
 

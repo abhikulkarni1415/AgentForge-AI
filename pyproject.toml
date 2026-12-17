@@ -13,6 +13,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Optional office formats (M5 Batch 4, owner-approved 2026-12-16). The core never imports these.
+office = ["python-docx>=1.1", "openpyxl>=3.1", "python-pptx>=1.0", "reportlab>=4.0"]
 
 [project.scripts]
 agentforge = "agentforge.cli:main"

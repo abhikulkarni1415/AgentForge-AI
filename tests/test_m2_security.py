@@ -28,9 +28,15 @@ def setup(repo, extra=M2):
     return cfg, led, adapters, Pipeline(cfg, adapters, led, repo)
 
 
+# Optional integrations (M5): only modules in agentforge/extras/ may import these, guarded by ImportError.
+OPTIONAL = {"yaml", "reportlab", "docx", "openpyxl", "pptx"}
+
+
 def test_runtime_stays_standard_library_only():
-    allowed = set(sys.stdlib_module_names) | {"agentforge"}
     for path in SRC.rglob("*.py"):
+        allowed = set(sys.stdlib_module_names) | {"agentforge"}
+        if path.parent.name == "extras":
+            allowed |= OPTIONAL
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
@@ -122,6 +128,17 @@ def test_evaluation_helpers(repo, tmp_path):
         lambda ov: Pipeline(cfg, adapters, led, repo, overrides=ov), tasks, "B", max_calls=1, on_line=lambda s: None
     )
     assert res["calls"] == 1 and res["results"][0]["passed"]
+    direct = live_eval(
+        lambda ov: Pipeline(cfg, adapters, led, repo, overrides=ov),
+        tasks,
+        "A",
+        max_calls=1,
+        on_line=lambda s: None,
+        provider="author",
+    )["results"][0]
+    assert direct["passed"] and direct["seconds"] >= 0 and direct["validation_seconds"] >= 0
+    assert direct["attempts"][0]["usage"]["input_tokens"] == 100
+    assert adapters["author"].calls[-1].prompt == tasks[0].prompt
     s = summarize(res["results"], lambda p: "api")
     assert s["B/api/author"]["verified"] == 1 and s["B/api/author"]["tokens_per_verified_task"] == 120
     assert set(ARMS) == set("BCDEFG")

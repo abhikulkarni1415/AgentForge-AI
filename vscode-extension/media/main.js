@@ -2,7 +2,6 @@
 (function () {
   const vscode = acquireVsCodeApi();
   const $ = (s) => document.querySelector(s);
-  const WORDS = window.AGENTFORGE_WORDS || ["Thinking"];
   let state = { messages: [], sessions: [], providers: [], usage: null, projectState: "off" };
   let busyTimer = null;
   const saved = vscode.getState() || {};
@@ -49,8 +48,9 @@
     const div = document.createElement("div");
     div.className = "msg " + m.role;
     div.dataset.ts = m.ts;
-    if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "…")}</pre>`;
-    else div.innerHTML = activityHtml(m) + `<div class="body">${md(m.text)}${m.live ? '<span class="cursor">▍</span>' : ""}</div>`;
+    if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "")}</pre>`;
+    else div.innerHTML = activityHtml(m) + `<div class="body">${md(m.text)}${m.live && m.text ? '<span class="cursor">▍</span>' : ""}</div>`;
+    if (m.live && !m.text && !m.activity?.length) div.hidden = true;
     if (m.live) div.classList.add("live");
     if ((m.role === "assistant" && !m.live) || (m.role === "error" && m.provider)) {
       const u = m.usage || {};
@@ -72,6 +72,35 @@
       meta.appendChild(copy);
       div.appendChild(meta);
     }
+    if (m.files && m.files.length) {
+      const box = document.createElement("div");
+      box.className = "files";
+      const head = document.createElement("div");
+      head.className = "files-head";
+      head.textContent = `${m.files.length} file${m.files.length === 1 ? "" : "s"} changed`;
+      box.appendChild(head);
+      m.files.slice(0, 40).forEach((f) => {
+        const b = document.createElement("button");
+        b.className = "file";
+        const binary = f.added === null || f.added === undefined;
+        b.title = binary ? (m.applied ? "Open file" : "Binary file") : "Open the diff";
+        const counts =
+          binary
+            ? '<span class="bin">binary</span>'
+            : `<span class="add">+${f.added}</span><span class="del">-${f.deleted}</span>`;
+        b.innerHTML = `<span class="path">${esc(f.path)}</span>${counts}`;
+        b.disabled = binary && !m.applied;
+        b.onclick = () => vscode.postMessage({ type: binary ? "openGeneratedFile" : "openDiff", id: m.taskId, path: f.path });
+        box.appendChild(b);
+      });
+      if (m.files.length > 40) {
+        const more = document.createElement("div");
+        more.className = "files-head";
+        more.textContent = `… and ${m.files.length - 40} more (Review changes lists them all)`;
+        box.appendChild(more);
+      }
+      div.appendChild(box);
+    }
     if (m.actions && m.actions.length) {
       const row = document.createElement("div");
       row.className = "actions";
@@ -79,7 +108,15 @@
         const b = document.createElement("button");
         b.className = i === 0 ? "primary" : "secondary";
         b.textContent = a.label;
-        b.onclick = () => vscode.postMessage(a.message);
+        b.onclick = () => {
+          if (a.message.type !== "createFileDraft") return vscode.postMessage(a.message);
+          if (state.busy) return;
+          $("#mode").value = "create";
+          $("#mode").dispatchEvent(new Event("change"));
+          if (!$("#prompt").value.trim()) $("#prompt").value = a.message.text;
+          autosize();
+          $("#file-path").focus();
+        };
         row.appendChild(b);
       });
       div.appendChild(row);
@@ -163,36 +200,120 @@
         sel.appendChild(o);
       });
     sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "auto";
+    renderModelPickers();
   }
 
-  function setBusy(on, label, since) {
+  // Images attached to the next Ask message (paths on this machine; the provider CLI reads them).
+  let attachedImages = [];
+  function renderImages() {
+    const box = $("#images");
+    box.innerHTML = "";
+    box.hidden = attachedImages.length === 0;
+    attachedImages.forEach((p, i) => {
+      const chip = document.createElement("button");
+      const name = p.split(/[\\/]/).pop();
+      chip.className = "chip";
+      chip.title = p;
+      chip.textContent = name + " ×";
+      chip.setAttribute("aria-label", `Remove ${name}`);
+      chip.onclick = () => {
+        attachedImages.splice(i, 1);
+        renderImages();
+      };
+      box.appendChild(chip);
+    });
+  }
+
+  // Model and effort apply to Ask messages sent to one named provider. Auto leaves the choice to the router.
+  function renderModelPickers() {
+    const name = $("#provider").value;
+    const p = state.providers.find((x) => x.name === name);
+    const model = $("#model");
+    const effort = $("#effort");
+    const picks = (vscode.getState() || {}).picks || {};
+    const mine = picks[name] || {};
+    $("#model-list").innerHTML = "";
+    effort.innerHTML = '<option value="">Default effort</option>';
+    (p?.models || []).forEach((id) => {
+      const o = document.createElement("option");
+      o.value = id;
+      $("#model-list").appendChild(o);
+    });
+    const efforts = p?.efforts || [];
+    efforts.forEach((lvl) => {
+      const o = document.createElement("option");
+      o.value = lvl;
+      o.textContent = lvl;
+      effort.appendChild(o);
+    });
+    model.hidden = model.disabled = !p?.model_select;
+    model.value = model.disabled ? "" : mine.model || "";
+    effort.hidden = effort.disabled = efforts.length === 0;
+    effort.value = efforts.includes(mine.effort) ? mine.effort : "";
+  }
+
+  function savePicks() {
+    const st = vscode.getState() || {};
+    const picks = { ...(st.picks || {}) };
+    picks[$("#provider").value] = { model: $("#model").value.trim(), effort: $("#effort").value };
+    vscode.setState({ ...st, picks });
+  }
+
+  function renderContext(c) {
+    const el = $("#context");
+    if (!c || !c.window || c.context_tokens === null || c.context_tokens === undefined) {
+      el.textContent = "";
+      return;
+    }
+    const pct = Math.round((100 * c.context_tokens) / c.window);
+    el.textContent = `Context ${pct}% of ${tokens(c.window)}` + (c.resets ? ` · ${c.resets} fresh start(s)` : "");
+    el.className = pct >= 60 ? "warn" : "";
+  }
+
+  function setBusy(on, label, since, stoppable = true) {
     clearInterval(busyTimer);
-    $("#status").classList.toggle("on", on);
+    $("#status").hidden = !on;
     $("#send").textContent = on ? "■" : "↑";
-    $("#send").title = on ? "Stop (Esc)" : "Send (Enter)";
+    $("#send").title = on ? (stoppable ? "Stop (Esc)" : label || "Working") : "Send (Enter)";
+    $("#send").setAttribute("aria-label", $("#send").title);
+    $("#send").disabled = on && !stoppable;
+    for (const control of ["#session", "#new", "#delete"]) $(control).disabled = on;
     if (!on) return;
     const start = since || Date.now();
-    let i = Math.floor(Math.random() * WORDS.length);
+    $("#status-label").textContent = label || "Working";
     const tick = () => {
-      const secs = Math.round((Date.now() - start) / 1000);
-      if (secs % 3 === 0) i = (i + 1) % WORDS.length;
-      $("#status").innerHTML = `<span class="star">✻</span> ${WORDS[i]}… <span>(${secs}s · ${esc(label || "")} · Esc to stop)</span>`;
+      const secs = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      $("#status-time").textContent = `${secs}s`;
     };
     tick();
     busyTimer = setInterval(tick, 1000);
   }
 
   function send() {
-    if (state.busy) return vscode.postMessage({ type: "stop" });
+    if (state.busy) return;
     const text = $("#prompt").value;
     if (!text.trim()) return;
+    const mode = $("#mode").value;
+    const filePath = $("#file-path").value.trim();
+    if (mode === "create" && !filePath) {
+      $("#file-path").focus();
+      toast("Enter a file path, such as docs/guide.md.");
+      return;
+    }
     vscode.postMessage({
       type: "send",
       text,
       provider: $("#provider").value,
-      mode: $("#mode").value,
+      model: $("#model").disabled ? "" : $("#model").value.trim(),
+      effort: $("#effort").disabled ? "" : $("#effort").value,
+      images: attachedImages.slice(),
+      web: $("#web").checked,
+      mode,
+      filePath,
       test: "",
     });
+    attachedImages = [];
+    renderImages();
     $("#prompt").value = "";
     autosize();
   }
@@ -203,21 +324,38 @@
     t.style.height = Math.min(t.scrollHeight, 200) + "px";
   }
 
-  $("#send").addEventListener("click", send);
+  function stop() {
+    if (state.busy && state.operation?.stoppable !== false) vscode.postMessage({ type: "stop" });
+  }
+
+  $("#send").addEventListener("click", () => state.busy ? stop() : send());
   $("#prompt").addEventListener("input", autosize);
   $("#prompt").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.busy) vscode.postMessage({ type: "stop" });
+    if (e.key === "Escape" && !e.isComposing) stop();
   });
   $("#mode").addEventListener("change", () => {
-    vscode.setState({ ...vscode.getState(), mode: $("#mode").value });
+    const mode = $("#mode").value;
+    const create = mode === "create";
+    $("#file-path-row").hidden = !create;
+    $("#prompt").placeholder = create
+      ? "Describe the file, or paste its exact content in a fenced code block."
+      : "Ask AgentForge…";
+    document.querySelector(".composer").classList.toggle("writing-file", create);
+    vscode.setState({ ...vscode.getState(), mode });
   });
-  $("#provider").addEventListener("change", () => vscode.setState({ ...vscode.getState(), provider: $("#provider").value }));
+  $("#provider").addEventListener("change", () => {
+    vscode.setState({ ...vscode.getState(), provider: $("#provider").value });
+    renderModelPickers();
+  });
+  $("#model").addEventListener("change", savePicks);
+  $("#effort").addEventListener("change", savePicks);
+  $("#image").addEventListener("click", () => vscode.postMessage({ type: "pickImage" }));
   $("#session").addEventListener("change", () => vscode.postMessage({ type: "switchSession", id: $("#session").value }));
   $("#new").addEventListener("click", () => vscode.postMessage({ type: "newSession" }));
   $("#delete").addEventListener("click", () => vscode.postMessage({ type: "deleteSession", id: state.current }));
@@ -328,25 +466,36 @@
       renderMessages();
       renderProviders();
       renderUsage();
-      setBusy(m.busy, "");
+      setBusy(m.busy, m.operation?.label, m.operation?.since, m.operation?.stoppable);
       $("#mode").dispatchEvent(new Event("change"));
     } else if (m.type === "append") {
       if (!state.messages.length) $("#messages").innerHTML = "";
       state.messages.push(m.message);
       $("#messages").appendChild(renderMessage(m.message));
       $("#messages").scrollTop = $("#messages").scrollHeight;
-      if (m.message.role === "user") renderSessions();
+      if (m.message.role === "user") {
+        const session = state.sessions.find((item) => item.id === state.current);
+        if (session && m.title) session.title = m.title;
+        renderSessions();
+      }
     } else if (m.type === "update") {
       const el = document.querySelector(`.msg[data-ts="${m.ts}"] pre`);
       if (el) {
+        const box = $("#messages");
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        const follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         el.textContent = m.text;
-        el.scrollTop = el.scrollHeight;
+        if (follow) el.scrollTop = el.scrollHeight;
+        if (atBottom) box.scrollTop = box.scrollHeight;
       }
+      const message = state.messages.find((item) => item.ts === m.ts);
+      if (message) message.text = m.text;
     } else if (m.type === "live" || m.type === "replace") {
       replaceMessage(m.message);
     } else if (m.type === "busy") {
       state.busy = m.on;
-      setBusy(m.on, m.label, m.since);
+      state.operation = m.on ? m : null;
+      setBusy(m.on, m.label, m.since, m.stoppable);
     } else if (m.type === "providers") {
       state.providers = m.rows || [];
       renderProviders();
@@ -365,6 +514,11 @@
       toast(m.text);
     } else if (m.type === "showTab") {
       showTab(m.tab);
+    } else if (m.type === "context") {
+      renderContext(m.data);
+    } else if (m.type === "images") {
+      attachedImages = [...new Set([...attachedImages, ...(m.paths || [])])].slice(0, 8);
+      renderImages();
     }
   });
 

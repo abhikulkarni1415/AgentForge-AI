@@ -122,9 +122,10 @@ def cmd_xrepo(args) -> int:
 
 def cmd_agents(args) -> int:
     from .agents import AgentError, AgentRegistry
+    from .plugins import active_plugins
 
     cfg = Config.load(_root(args))
-    reg = AgentRegistry.load(cfg.state_dir)
+    reg = AgentRegistry.load(cfg.state_dir, extra=[a for p in active_plugins(cfg) for a in p.agents])
     try:
         if args.action == "list":
             rows = reg.describe()
@@ -150,11 +151,12 @@ def cmd_agents(args) -> int:
 def cmd_skills(args) -> int:
     from dataclasses import asdict
 
-    from .skill_engine import SkillEngine, SkillError, import_skill, scan_imports
+    from .plugins import active_plugins, project_skills
+    from .skill_engine import SkillError, import_skill, scan_imports
 
     root = _root(args)
     cfg = Config.load(root)
-    eng = SkillEngine(cfg.state_dir)
+    eng = project_skills(cfg, active_plugins(cfg))
     try:
         if args.action == "list":
             for s in sorted(eng.skills.values(), key=lambda s: s.name):
@@ -179,14 +181,13 @@ def cmd_skills(args) -> int:
     return 0
 
 
-def _workflow(name: str, root: Path):
-    from .plugins import BUILTIN as PLUGINS
+def _workflow(name: str, root: Path, plugins):
     from .workflow import BUILTIN, Workflow, builtin
 
     p = root / name
     if p.suffix in (".toml", ".json") and p.is_file():
         return Workflow.load(p)
-    for pl in PLUGINS:
+    for pl in plugins:
         for w in pl.workflows:
             if w.name == name:
                 return w
@@ -199,18 +200,16 @@ def cmd_workflow(args) -> int:
     from .agents import AgentRegistry
     from .connectors import ConnectorHub
     from .graph import KnowledgeGraph
-    from .plugins import BUILTIN as PLUGINS
-    from .plugins import research_tools
-    from .skill_engine import BUILTIN as SKILLS
-    from .skill_engine import SkillEngine
+    from .plugins import active_plugins, project_skills, research_tools
     from .workflow import BUILTIN, WorkflowEngine, validate
 
     root = _root(args)
     cfg = Config.load(root)
-    agents = AgentRegistry.load(cfg.state_dir)
-    skills = SkillEngine(cfg.state_dir, list(SKILLS) + [s for p in PLUGINS for s in p.skills])
+    plugins = active_plugins(cfg)
+    agents = AgentRegistry.load(cfg.state_dir, extra=[a for p in plugins for a in p.agents])
+    skills = project_skills(cfg, plugins)
     if args.action == "list":
-        for w in BUILTIN + [w for p in PLUGINS for w in p.workflows if w.domain != "software"]:
+        for w in BUILTIN + [w for p in plugins for w in p.workflows if w.domain != "software"]:
             print(f"{w.name:<20} v{w.version:<6} {w.domain:<9} {w.description}")
         return 0
     if args.action in ("status", "history", "cancel"):
@@ -221,7 +220,7 @@ def cmd_workflow(args) -> int:
         else:
             _out(asdict(eng.load(args.run_id)) if args.action == "status" else eng.history(args.run_id))
         return 0
-    wf = _workflow(args.name or "", root)
+    wf = _workflow(args.name or "", root, plugins)
     if wf is None:
         sys.exit(f"error: unknown workflow {args.name!r}")
     if args.action == "show":
@@ -233,17 +232,29 @@ def cmd_workflow(args) -> int:
         return 1 if errs else 0
     if errs:
         sys.exit("error: invalid workflow: " + "; ".join(errs))
-    if any(s.type == "agent" for s in wf.steps):
+    has_agents = any(s.type == "agent" for s in wf.steps)
+    if has_agents and not args.agents:
         sys.exit(
-            "error: this workflow has agent steps; run it from the SDK with an executor bound to `agentforge run`"
-            " (authored changes) or `agentforge ask` (read-only). The CLI runs deterministic workflows only."
+            "error: this workflow has agent steps, which call providers. Add --agents to run them (authored steps "
+            "run as Tasks in their own worktrees, read-only steps as one provider call each; nothing is merged)."
         )
     hub = ConnectorHub.from_config(cfg)
-    g = KnowledgeGraph.for_config(cfg, plugins=PLUGINS)
+    g = KnowledgeGraph.for_config(cfg, plugins=plugins)
     from .graph_extract import namespace_for
+    from .workflow_exec import kernel_tools
 
-    tools = research_tools(hub, g, namespace_for(cfg, root, "research"))
-    eng = WorkflowEngine(cfg.state_dir, tools=tools, agents=agents, skills=skills)
+    tools = kernel_tools(cfg, None)
+    if any(p.id == "research" for p in plugins):
+        tools.update(research_tools(hub, g, namespace_for(cfg, root, "research")))
+    executor = None
+    if has_agents:
+        from .adapters import build_adapters
+        from .ledger import Ledger
+        from .workflow_exec import AgentExecutor
+
+        led = Ledger(cfg.db_path)
+        executor = AgentExecutor(cfg, led, build_adapters(cfg), agents, args.run_id, max_steps=args.max_agent_steps)
+    eng = WorkflowEngine(cfg.state_dir, tools=tools, executor=executor, agents=agents, skills=skills)
     inputs = json.loads(args.inputs) if args.inputs else {}
     try:
         if args.action == "run":
@@ -286,18 +297,43 @@ def cmd_connectors(args) -> int:
 
 def cmd_plugins(args) -> int:
     from .connectors import ConnectorHub
-    from .plugins import BUILTIN, validate_plugin
+    from .plugins import configure, health, installed_plugins, read_manifest, registrations, validate_plugin
 
     cfg = Config.load(_root(args))
     hub = ConnectorHub.from_config(cfg)
+    act = args.action
+    changing = act in ("register", "install", "enable", "disable", "rollback")
+    if changing and (not args.yes or not (args.name or args.manifest)):
+        sys.exit("error: name the plugin or supply a manifest and pass --yes to approve the registration change")
+    try:
+        if args.manifest:
+            if act not in ("validate", "register", "install") or args.name:
+                raise ValueError("pass --manifest by itself with validate, register or install")
+            plugins = [read_manifest(cfg.root / args.manifest)]
+        else:
+            if act == "install":
+                raise ValueError("install needs --manifest")
+            plugins = [p for p in installed_plugins(cfg) if not args.name or p.id == args.name]
+        if not plugins:
+            raise ValueError(f"unknown plugin {args.name!r}")
+        if changing:
+            configure(cfg, plugins[0], hub, act)
+            if act == "rollback":
+                plugins = [p for p in installed_plugins(cfg) if p.id == args.name]
+    except (OSError, ValueError) as exc:
+        sys.exit(f"error: {exc}")
+    state = registrations(cfg)
     rows = []
-    for p in BUILTIN:
-        errs = validate_plugin(p, cfg.state_dir, hub)
+    for p in plugins:
+        errs = health(cfg, p, hub) if args.action == "health" else validate_plugin(p, cfg.state_dir, hub)
+        registered_version, enabled = state.get(p.id, (p.version, not args.manifest))
         rows.append(
             {
                 "id": p.id,
                 "name": p.name,
                 "version": p.version,
+                "registered_version": registered_version,
+                "enabled": enabled and registered_version == p.version,
                 "workflows": [w.name for w in p.workflows],
                 "entity_types": p.entity_types,
                 "connectors": p.connectors,
@@ -415,6 +451,8 @@ def register(sub) -> None:
     wf.add_argument("--run-id", default="run-1")
     wf.add_argument("--inputs", help="JSON object of inputs")
     wf.add_argument("--approve", action="append", help="resume: approval step id granted by the owner")
+    wf.add_argument("--agents", action="store_true", help="run agent steps (provider calls; Tasks never merge)")
+    wf.add_argument("--max-agent-steps", type=int, default=8, help="stop starting agent steps after this many")
     wf.set_defaults(fn=cmd_workflow)
     co = sub.add_parser("connectors", help="connector hub: list, health, enable, disable, call, audit")
     co.add_argument("action", choices=["list", "health", "enable", "disable", "call", "audit"])
@@ -423,8 +461,13 @@ def register(sub) -> None:
     co.add_argument("--params", help="JSON object")
     co.add_argument("--approve-write", action="store_true", help="owner approval for this one write call")
     co.set_defaults(fn=cmd_connectors)
-    pl = sub.add_parser("plugins", help="domain plugins: list, validate")
-    pl.add_argument("action", choices=["list", "validate"])
+    pl = sub.add_parser("plugins", help="manage bundled and compatible declarative domain plugins")
+    pl.add_argument(
+        "action", choices=["list", "validate", "health", "register", "install", "enable", "disable", "rollback"]
+    )
+    pl.add_argument("name", nargs="?")
+    pl.add_argument("--manifest", help="path to a Nexora domain plugin JSON manifest")
+    pl.add_argument("--yes", action="store_true", help="approve the registration change")
     pl.set_defaults(fn=cmd_plugins)
     kn = sub.add_parser("knowledge", help="knowledge lifecycle: report, expire, reverify, export, backup, recover")
     kn.add_argument(

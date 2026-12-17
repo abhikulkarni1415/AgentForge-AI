@@ -9,8 +9,8 @@ Order of rules, first to last:
 4. The mode (Auto, Eco, Fast, Balanced, Deep, Manual) picks a reasoning profile. Auto derives it from the request.
 5. Provider order: the project's role routing list, reordered only by measured benchmark history with enough runs.
    Unknown history keeps the configured order (uncertainty is not a ranking).
-6. The model: explicit, else the provider's configured model, else the CLI's own default. Registry models that are
-   not enabled are never picked.
+6. The model: explicit, else a registered model configured for the selected mode, else the provider's configured
+   model or default.
 
 Reasoning levels are provider-specific labels. A mode maps to a level per provider through `[routing_profiles]`;
 a level the model does not list is not sent (the provider default applies) and the explanation says so.
@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from . import router
+from . import capabilities, router
 from .adapters.contract import SUPPORTED
 from .console import classify_chat
 from .sensitivity import allowed, classify, project_policy
@@ -170,6 +170,8 @@ def route(
     need_edit: bool = False,
     exclude: tuple = (),
     content_level: str | None = None,
+    requires: tuple = (),
+    candidates: tuple[str, ...] | None = None,
 ) -> Decision:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
@@ -202,6 +204,9 @@ def route(
             return f"{name} is excluded"
         if need_edit and not getattr(adapters[name], "can_edit", False):
             return f"{name} cannot edit files"
+        lacking = capabilities.missing(adapters[name], requires, config)
+        if lacking:
+            return f"{name} lacks {', '.join(lacking)}"
         if not router.eligible(name, adapters, config, spec):
             pc, ad = config.providers[name], adapters[name]
             if (pc.paid or ad.paid) and not allow_paid:
@@ -220,8 +225,8 @@ def route(
         names = [provider]
         expl.append(f"explicit choice: {provider}")
     else:
-        names = list(dict.fromkeys(config.routing.get(role, [])))
-        if not names:
+        names = list(dict.fromkeys(candidates if candidates is not None else config.routing.get(role, [])))
+        if not names and candidates is None:
             names = [n for n, pc in config.providers.items() if pc.role == role]
         skipped = []
         kept = []
@@ -240,25 +245,34 @@ def route(
     chosen = names[0]
 
     chosen_model = model
-    rec = None
-    if registry is not None and model:
-        rec = registry.get(chosen, model)
-        if rec is not None and not rec.usable():
-            why = f"model {chosen}/{model} is {rec.lifecycle} and {'enabled' if rec.enabled else 'not enabled'}"
-            return Decision(None, None, None, eff_mode, sig, expl + [why], why)
+    if not chosen_model and registry is not None and eff_mode != "manual":
+        profiles = config.table("routing_models").get(chosen, {})
+        candidate = profiles.get(eff_mode) if isinstance(profiles, dict) else None
+        if isinstance(candidate, str):
+            registered = registry.get(chosen, candidate)
+            if registered is not None and registered.usable():
+                chosen_model = candidate
+                expl.append(f"{eff_mode} model profile requested {chosen}/{candidate}")
+            else:
+                expl.append(f"{eff_mode} model profile skipped {chosen}/{candidate}; no enabled registry entry")
     if not chosen_model:
         extra = config.providers[chosen].extra
         cm = extra.get("model")
         chosen_model = cm if isinstance(cm, str) and cm and cm.lower() not in ("auto", "default") else None
-        if chosen_model and registry is not None:
-            rec = registry.get(chosen, chosen_model)
+    rec = registry.get(chosen, chosen_model) if registry is not None and chosen_model else None
+    if rec is not None and not rec.usable():
+        why = f"model {chosen}/{chosen_model} is {rec.lifecycle} and {'enabled' if rec.enabled else 'not enabled'}"
+        return Decision(None, None, None, eff_mode, sig, expl + [why], why)
 
     effort = None
     if eff_mode != "manual":
         wanted = _profiles(config).get(chosen, {}).get(eff_mode)
+        cap = adapters[chosen].declared().get("reasoning")
         levels = rec.reasoning_levels if rec is not None else None
         if wanted is None:
             expl.append(f"{chosen} has no reasoning profile for {eff_mode}; provider default")
+        elif cap is None or cap.status != SUPPORTED or (cap.values and wanted not in cap.values):
+            expl.append(f"{chosen} does not declare support for level {wanted!r}; provider default")
         elif levels and wanted not in levels:
             expl.append(f"{chosen}/{chosen_model}: level {wanted!r} not listed by the model; provider default")
         else:

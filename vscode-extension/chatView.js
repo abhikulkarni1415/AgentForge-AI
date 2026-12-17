@@ -45,11 +45,13 @@ class ChatViewProvider {
         const r = self.root();
         if (!r) return { done: Promise.resolve({ code: 1, out: "Open a folder first." }), kill() {} };
         let child;
+        let stopped = false;
         const done = self._env().then((env) => {
+          if (stopped) return { code: 130, out: "" };
           child = lib.spawnCli(cp.spawn, self.python(), lib.cliArgs(r, args), { cwd: r, env, input, onData });
           return child.done;
-        });
-        return { done, kill: () => child && child.kill() };
+        }).catch(() => ({ code: stopped ? 130 : 1, out: stopped ? "" : "Could not prepare the AgentForge process." }));
+        return { done, kill: () => { stopped = true; if (child) child.kill(); } };
       },
       load: () => self.context.workspaceState.get("agentforge.chat"),
       save: (state) => self.context.workspaceState.update("agentforge.chat", state),
@@ -59,6 +61,7 @@ class ChatViewProvider {
       },
       projectState: () => (self.root() ? self.projectState(self.root()) : "off"),
       applyTask: (id, auto) => vscode.commands.executeCommand("agentforge.applyTask", id, auto === true),
+      reviewOn: () => vscode.workspace.getConfiguration("agentforge").get("independentReview", true),
       suggestTest: () => (self.root() ? lib.suggestTestCommand(self.root(), (tool) => self._toolAvailable(tool)) : null),
       fileExists: (rel) => {
         const r = self.root();
@@ -111,8 +114,41 @@ class ChatViewProvider {
           return this._connect(msg.name, msg.type2, msg.installed);
         case "applyTask":
           return vscode.commands.executeCommand("agentforge.applyTask", msg.id);
+        case "applyFiles":
+          return vscode.commands.executeCommand("agentforge.applyFiles", msg.id);
+        case "unapplyTask":
+          return vscode.commands.executeCommand("agentforge.unapplyTask", msg.id);
+        case "reviewChanges":
+          return vscode.commands.executeCommand("agentforge.reviewChanges", msg.id);
+        case "openDiff":
+          return vscode.commands.executeCommand("agentforge.openDiff", msg.id, msg.path);
+        case "pickImage": {
+          const picked = await vscode.window.showOpenDialog({
+            canSelectMany: true,
+            filters: { Images: ["png", "jpg", "jpeg", "gif", "webp"] },
+            openLabel: "Attach",
+          });
+          if (picked && this.view) this.view.webview.postMessage({ type: "images", paths: picked.map((u) => u.fsPath) });
+          return;
+        }
         case "openFile":
           return vscode.window.showTextDocument(vscode.Uri.file(msg.path));
+        case "openGeneratedFile": {
+          const root = this.root();
+          if (!root || typeof msg.path !== "string" || path.isAbsolute(msg.path)) return;
+          const underRoot = (base, file) => {
+            const relative = path.relative(base, file);
+            return relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+          };
+          const file = path.resolve(root, msg.path);
+          if (!underRoot(root, file)) return;
+          try {
+            if (!underRoot(fs.realpathSync(root), fs.realpathSync(file)) || !fs.statSync(file).isFile()) throw new Error();
+            return await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file));
+          } catch {
+            return vscode.window.showWarningMessage("The generated file is unavailable in this folder.");
+          }
+        }
         default:
           return await this.controller.handle(msg);
       }
@@ -296,7 +332,6 @@ class ChatViewProvider {
     const nonce = crypto.randomBytes(16).toString("base64");
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.css"));
     const js = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.js"));
-    const words = JSON.stringify(lib.STATUS_WORDS);
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
@@ -310,30 +345,47 @@ class ChatViewProvider {
   </div>
   <section class="view active" id="view-chat">
     <div class="sessions">
-      <select id="session" title="Chats"></select>
-      <button class="icon-btn" id="new" title="New chat">＋</button>
-      <button class="icon-btn" id="delete" title="Delete this chat">🗑</button>
+      <select id="session" aria-label="Chats"></select>
+      <button class="icon-btn" id="new" title="New chat" aria-label="New chat">+</button>
+      <button class="icon-btn" id="delete" title="Delete this chat" aria-label="Delete this chat">🗑︎</button>
     </div>
     <div id="messages"></div>
-    <div id="status"></div>
+    <div id="status" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="status-label" role="status"></span>
+      <span id="status-time" aria-hidden="true"></span>
+    </div>
     <div class="composer">
-      <textarea id="prompt" rows="2" placeholder="Ask AgentForge…  (Enter to send, Shift+Enter for a new line, / for commands)"></textarea>
-      <div class="row">
-        <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
-        <select id="mode" title="Mode">
-          <option value="auto">Auto · answer or change files</option>
-          <option value="ask">Ask · read-only</option>
-          <option value="plan">Plan · across repos</option>
-          <option value="task">Task · isolated worktree</option>
-        </select>
-        <select id="provider" title="Provider"><option value="auto">Auto</option></select>
-        <span class="spacer"></span>
-        <button class="primary" id="send" title="Send (Enter)">↑</button>
+      <label class="file-path" id="file-path-row" hidden>File path
+        <input id="file-path" placeholder="docs/guide.md" autocomplete="off" spellcheck="false">
+      </label>
+      <textarea id="prompt" rows="2" aria-label="Message" title="Shift+Enter for a new line. Type / for commands." placeholder="Ask AgentForge…"></textarea>
+      <div id="images" class="images" hidden></div>
+      <div class="composer-toolbar">
+        <div class="composer-options">
+          <select id="mode" title="Mode" aria-label="Mode">
+            <option value="auto" title="Answer questions or change files">Auto mode</option>
+            <option value="create">Create file</option>
+            <option value="ask">Ask (read-only)</option>
+            <option value="plan" title="Plan a change across repositories">Plan</option>
+            <option value="task" title="Run a task in an isolated worktree">Task</option>
+          </select>
+          <select id="provider" title="Provider" aria-label="Provider"><option value="auto">Auto</option></select>
+          <input id="model" list="model-list" placeholder="Default model" aria-label="Model" title="Model for Ask" hidden disabled>
+          <datalist id="model-list"></datalist>
+          <select id="effort" title="Reasoning effort for Ask" aria-label="Reasoning effort" hidden disabled><option value="">Default effort</option></select>
+        </div>
+        <div class="composer-actions">
+          <button class="icon-btn" id="attach" title="Add the open file or selection" aria-label="Add the open file or selection">@</button>
+          <button class="icon-btn" id="image" title="Attach an image to the next Ask message">Image</button>
+          <label id="web-label" title="Allow live web search if the project permits it"><input type="checkbox" id="web"> Web</label>
+          <button class="primary" id="send" title="Send (Enter)" aria-label="Send (Enter)">↑</button>
+        </div>
       </div>
     </div>
     <div class="footer">
       <button id="tokens" title="Who used how many tokens">Tokens: —</button>
-      <span class="spacer"></span><span>Merging stays with you</span>
+      <span id="context" title="How full the provider's context window was after the last answer"></span>
     </div>
   </section>
   <section class="view" id="view-providers">
@@ -353,7 +405,6 @@ class ChatViewProvider {
   </section>
   <div id="toast"></div>
 </div>
-<script nonce="${nonce}">window.AGENTFORGE_WORDS = ${words};</script>
 <script nonce="${nonce}" src="${js}"></script>
 </body></html>`;
   }

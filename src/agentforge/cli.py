@@ -55,7 +55,7 @@ def cmd_enable(args) -> int:
     state_dir.mkdir(exist_ok=True)
     cfg_path = state_dir / "config.toml"
     if not cfg_path.exists():
-        cfg_path.write_text(DEFAULT_TOML)
+        cfg_path.write_text(DEFAULT_TOML + "\n[m2]\nenabled = true\n\n[m3]\nenabled = true\n", encoding="utf-8")
     exclude = Path(git(root, "rev-parse", "--git-path", "info/exclude"))
     exclude = exclude if exclude.is_absolute() else root / exclude
     exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -103,15 +103,16 @@ def cmd_run(args) -> int:
     if args.tag:
         spec.tags = sorted(set(spec.tags) | set(args.tag))
     cfg, led = _open(root)
-    adapters = build_adapters(cfg)
-    from .pipeline import Pipeline, features
-
-    pipe = Pipeline(cfg, adapters, led, root) if features(cfg)["enabled"] else None
-    out = Runner(cfg, led, adapters, context_fn=pipe.task_context if pipe else None).run(spec)
-    if pipe is not None:
-        pipe.record_task_outcome(spec, out)
+    out = Runner(cfg, led, build_adapters(cfg)).run(spec)
+    _capture(cfg, led, out.task_id)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+def _capture(cfg, led, task_id) -> None:
+    from .m4 import capture_experience
+
+    capture_experience(cfg, led, task_id)
 
 
 def cmd_resume(args) -> int:
@@ -119,8 +120,110 @@ def cmd_resume(args) -> int:
     _guard(root)
     cfg, led = _open(root)
     out = Runner(cfg, led, build_adapters(cfg)).resume(args.task_id)
+    _capture(cfg, led, out.task_id)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
+
+
+def cmd_cancel(args) -> int:
+    from . import cancel
+    from .runner import DONE_STATES
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}", args.task_id) or ".." in args.task_id:
+        sys.exit(f"error: invalid task id {args.task_id!r}")
+    root = _root(args)
+    _guard(root)
+    cfg, led = _open(root)
+    try:
+        print(cancel.request(cfg, led, args.task_id, DONE_STATES))
+    except KeyError:
+        sys.exit(f"error: no task {args.task_id}")
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
+    return 0
+
+
+def cmd_mcp_client(args) -> int:
+    from . import mcp_client as M
+
+    cfg, _led = _open(_root(args))
+    try:
+        if args.action == "servers":
+            data = {
+                n: {k: s[k] for k in ("enabled", "env", "allow_tools", "timeout_s")}
+                | {"transport": "http" if "url" in s else "stdio", "oauth": bool(s.get("oauth"))}
+                for n, s in M.servers(cfg).items()
+            }
+            text = "\n".join(f"  {n:<16} {'enabled' if d['enabled'] else 'disabled'}" for n, d in data.items())
+        elif args.action in ("register", "enable", "disable", "rollback"):
+            if not args.yes or not args.server:
+                raise M.MCPError("name the server and pass --yes to approve the registration change")
+            entry = json.loads(args.args) if args.args else None
+            M.configure(cfg, args.action, args.server, entry, interactive=args.oauth)
+            data = {"ok": True, "server": args.server, "action": args.action}
+            text = f"{args.server}: {args.action} succeeded"
+        elif args.action == "health":
+            data = M.health(cfg, args.server, interactive=args.oauth)
+            text = f"{args.server}: MCP {data['protocol']}, {data['tools']} tools"
+        elif args.action == "tools":
+            if not args.server:
+                sys.exit("error: name the server")
+            data = M.list_tools(cfg, args.server, interactive=args.oauth)
+            text = "\n".join(
+                f"  {t['name']:<28} {'read-only' if t['read_only'] else 'may change'}"
+                f"{'' if t['allowed'] else ' (not allowed)'}  {t['description'][:60]}"
+                for t in data
+            )
+        else:
+            if not (args.server and args.tool):
+                sys.exit("error: name the server and the tool")
+            arguments = json.loads(args.args) if args.args else {}
+            if not isinstance(arguments, dict):
+                sys.exit("error: --args must be a JSON object")
+            data = M.call_tool(cfg, args.server, args.tool, arguments, approve=args.yes, interactive=args.oauth)
+            text = f"[{data['data_notice']}]\n{data['text']}"
+    except (M.MCPError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _emit(data, args.json, text)
+    return 0 if not isinstance(data, dict) or data.get("ok", True) else 2
+
+
+def cmd_permissions(args) -> int:
+    from . import capabilities
+    from . import permissions as P
+
+    cfg, _led = _open(_root(args))
+    try:
+        rules = P.policy(cfg)
+    except P.PermissionError_ as exc:
+        sys.exit(f"error: {exc}")
+    adapters = build_adapters(cfg)
+    rows = []
+    for name, ad in adapters.items():
+        if not cfg.providers[name].enabled:
+            continue
+        caps = capabilities.provider_capabilities(ad)
+        lack_edit = capabilities.missing(ad, P.requires(rules, read_only=False), cfg)
+        lack_read = capabilities.missing(ad, P.requires(rules, read_only=True), cfg)
+        rows.append(
+            {
+                "name": name,
+                "support": {i: caps.get(i, {}).get("status", "unsupported") for i in P.IDS},
+                "edit_runs": not lack_edit,
+                "read_only_runs": not lack_read,
+                "lacks": lack_edit,
+            }
+        )
+    if args.json:
+        print(json.dumps({"rules": rules, "providers": rows}, indent=2))
+        return 0
+    print("Rules ([permissions] in .agentforge/config.toml): " + P.describe(rules))
+    for r in rows:
+        ok = "all runs" if r["edit_runs"] else ("read-only runs only" if r["read_only_runs"] else "not usable")
+        sup = ", ".join(f"{k}={v}" for k, v in r["support"].items())
+        print(f"  {r['name']:<11} {ok:<20} {sup}")
+    return 0
 
 
 def _fmt(v) -> str:
@@ -141,20 +244,98 @@ def _print_outcome(led, out) -> None:
 
 
 def cmd_apply(args) -> int:
-    from .apply import ApplyError, apply_task
+    from .apply import ApplyError, apply_mode, apply_task
 
     root = _root(args)
     _guard(root)
     if not args.yes:
-        print("applying merges the task branch into your checked-out branch: re-run with --yes", file=sys.stderr)
+        print(
+            "applying writes the task's changes into your folder (uncommitted; --commit makes a merge commit): "
+            "re-run with --yes",
+            file=sys.stderr,
+        )
         return 2
     cfg, led = _open(root)
     try:
-        done = apply_task(root, led, args.task_id, "owner")
+        mode = args.apply_mode or apply_mode(cfg)
+        done = apply_task(root, led, args.task_id, "owner", files=args.files, mode=mode, state_dir=root / STATE_DIR)
     except ApplyError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(done.summary())
+    from . import hooks
+
+    try:
+        ok, report = hooks.run(cfg, led, "post_apply", args.task_id, root)
+    except hooks.HookError as exc:
+        ok, report = False, str(exc)
+    if report:
+        print(("post_apply hook: " if ok else "post_apply hook FAILED (the apply stays):\n") + report)
+    return 0
+
+
+def cmd_unapply(args) -> int:
+    from .apply import ApplyError, unapply_task
+
+    root = _root(args)
+    _guard(root)
+    if not args.yes:
+        print("undoing an apply changes your checked-out branch: re-run with --yes", file=sys.stderr)
+        return 2
+    _cfg, led = _open(root)
+    try:
+        print(unapply_task(root, led, args.task_id, "owner").summary())
+    except ApplyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_changes(args) -> int:
+    from .apply import ApplyError, changes
+
+    root = _root(args)
+    _cfg, led = _open(root)
+    try:
+        rows = changes(root, led, args.task_id)
+    except (ApplyError, GitError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    for r in rows:
+        counts = "binary" if r["added"] is None else f"+{r['added']} -{r['deleted']}"
+        print(f"  {counts:<14} {r['path']}")
+    print(f"{len(rows)} file(s). Accept some: agentforge apply {args.task_id} --yes --files <path> ...")
+    return 0
+
+
+def cmd_checkpoints(args) -> int:
+    root = _root(args)
+    _cfg, led = _open(root)
+    if led.task(args.task_id) is None:
+        sys.exit(f"error: no task {args.task_id}")
+    rows = [
+        {
+            "attempt": s["attempt"],
+            "step": s["name"],
+            "status": s["status"],
+            "provider": s["provider"],
+            "commit": s["commit_sha"],
+        }
+        for s in led.steps(args.task_id)
+        if s["commit_sha"]
+    ]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print(f"{args.task_id}: no checkpoints yet")
+    for r in rows:
+        print(
+            f"  attempt {r['attempt']:<3} {r['step']:<8} {r['status']:<10} {r['provider'] or '':<10} {r['commit'][:10]}"
+        )
     return 0
 
 
@@ -415,9 +596,24 @@ def cmd_artifact(args) -> int:
     """Fast path for one new text-based file: `write` (user content, no provider call) or `generate` (one
     tool-less provider call). The file lands on its own task branch; `agentforge apply <id> --yes` merges it."""
     from . import artifact as A
+    from .workspace import GitError
 
     if args.action == "formats":
-        _emit({"formats": A.FORMATS}, args.json, ", ".join(sorted(A.FORMATS)))
+        levels = {ext: A.validation_level(fmt) for ext, fmt in A.FORMATS.items()}
+        _emit(
+            {"formats": A.FORMATS, "validation": levels},
+            args.json,
+            ", ".join(f"{e} ({levels[e]})" if levels[e] != "full" else e for e in sorted(A.FORMATS)),
+        )
+        return 0
+    if args.action == "list":
+        cfg, led = _console_open(args)
+        rows = A.registry(led)
+        lines = [
+            f"  {r['path']:<40} v{r['version']:<3} {r['format']:<8} {r['status'] or '?':<18} {r['task_id']}"
+            for r in rows
+        ]
+        _emit(rows, args.json, "\n".join(lines) or "no artifacts yet")
         return 0
     if not args.path:
         sys.exit("give the new file's path")
@@ -426,22 +622,53 @@ def cmd_artifact(args) -> int:
         if args.action == "write":
             src = args.source
             content = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
-            res = A.write(cfg, led, args.path, content, args.objective or "")
+            res = A.write(cfg, led, args.path, content, args.objective or "", replace=args.replace)
+        elif args.action == "build":
+            fmt = A.format_for(args.path)
+            if fmt not in A.OFFICE:
+                sys.exit("error: build makes docx, xlsx, pptx or pdf files from a JSON spec")
+            src = args.source
+            spec = sys.stdin.read() if src in (None, "-") else Path(src).read_text(encoding="utf-8")
+            data, cells = A.build_office(fmt, spec)
+            res = A.write(cfg, led, args.path, data, args.objective or "", replace=args.replace, neutralized=cells)
+        elif args.action == "zip":
+            data, members = A.build_zip(Path(cfg.root), args.text)
+            objective = args.objective or f"Zip of {len(members)} file(s): " + ", ".join(members[:10])
+            res = A.write(cfg, led, args.path, data, objective, replace=args.replace)
         else:
             text = " ".join(args.text) if args.text and args.text != ["-"] else sys.stdin.read()
-            res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider)
+            res = A.generate(cfg, led, build_adapters(cfg), args.path, text, args.provider, replace=args.replace)
         out = res.as_dict()
-    except (A.ArtifactError, OSError, UnicodeDecodeError) as exc:
+    except (A.ArtifactError, GitError, OSError, UnicodeDecodeError) as exc:
         out = {"ok": False, "error": str(exc)}
     if out["ok"]:
+        what = f"version {out['version']} of" if out.get("version", 1) > 1 else "created"
         msg = (
-            f"created {out['path']} ({out['format']}, {out['bytes']} bytes) on branch {out['branch']}; "
-            f"apply it with: agentforge apply {out['task_id']} --yes"
+            f"{what} {out['path']} ({out['format']}, {out['bytes']} bytes, validation {out.get('validation')}) "
+            f"on branch {out['branch']}; apply it with: agentforge apply {out['task_id']} --yes"
         )
+        if out.get("csv_cells_neutralized"):
+            msg += f"\n  note: {out['csv_cells_neutralized']} cell(s) that would run as formulas were prefixed with '"
     else:
         msg = f"error: {out['error']}"
     _emit(out, args.json, msg)
     return 0 if out["ok"] else 2
+
+
+def _chat_features(args) -> dict:
+    schema = None
+    if args.json_schema:
+        path = Path(args.json_schema)
+        if not path.is_absolute() and not path.is_file():
+            path = _root(args) / path
+        schema = path.read_text(encoding="utf-8") if path.is_file() else args.json_schema
+    return {
+        "images": args.image or (),
+        "json_schema": schema,
+        "fork_session": args.fork,
+        "max_budget_usd": args.max_budget_usd,
+        "web_search": args.search,
+    }
 
 
 def cmd_chat(args) -> int:
@@ -468,6 +695,9 @@ def cmd_chat(args) -> int:
             args.session,
             args.resume,
             on_event=emit if args.stream else None,
+            model=args.model,
+            effort=args.effort,
+            features=_chat_features(args),
         )
     except ConsoleError as exc:
         res = {"ok": False, "error": str(exc), "error_kind": "config", "text": "", "usage": {}}
@@ -513,7 +743,7 @@ def cmd_providers(args) -> int:
 
     root = _ws_root(args)
     action = args.action or "list"
-    if action not in ("list", "capabilities") and not args.name:
+    if action not in ("list", "capabilities", "registry") and not args.name:
         sys.exit(f"error: `providers {action}` needs a provider name")
     if action == "add" and not (args.base_url and args.key_env):
         sys.exit("error: `providers add` needs --base-url and --key-env")
@@ -550,6 +780,14 @@ def cmd_providers(args) -> int:
         sys.exit(f"error: {exc}")
     cfg = Config.load(root)
     adapters = build_adapters(cfg)
+    if action == "registry":
+        from . import capabilities as CAPS
+
+        rows = CAPS.registry(cfg, adapters)
+        if args.name:
+            rows = [r for r in rows if r["name"] == args.name]
+        _emit(rows, args.json, CAPS.text(rows))
+        return 0
     if action == "capabilities":
         if args.name and args.name not in adapters:
             sys.exit(f"error: unknown provider '{args.name}'")
@@ -655,11 +893,39 @@ def _print_ws_outcome(led, task_id, out) -> None:
         print(f"  warning: {unknown} run(s) reported no usage; they are recorded as unknown, not zero")
 
 
+_SLASH = {
+    "/mcp": ("mcp-client", "servers"),
+    "/plugins": ("plugins", "list"),
+    "/skills": ("skills", "list"),
+    "/agents": ("agents", "list"),
+    "/models": ("models", "list"),
+    "/context": ("context", "status"),
+    "/memory": ("memory", "recall"),
+    "/knowledge": ("knowledge", "report"),
+    "/usage": ("usage",),
+    "/compact": ("context", "compact"),
+    "/resume": ("context", "resume"),
+    "/diagnostics": ("runtime",),
+}
+
+
+def _slash_args(words):
+    command, *rest = words or [""]
+    target = _SLASH.get(command)
+    if target is None:
+        raise ValueError("unknown local slash command; available commands: " + ", ".join(_SLASH))
+    if command in ("/compact", "/resume"):
+        return [*target, *rest]
+    return [target[0], *rest] if rest else list(target)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="agentforge", description="AgentForge Kernel")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("-C", "--project", help="project directory (default: current)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    slash = sub.add_parser("slash", help="run a local slash command; pass - to read one command from stdin")
+    slash.add_argument("line", help="quoted slash command or -")
     e = sub.add_parser("enable", help="switch the Kernel on for this project")
     e.add_argument(
         "--instructions", action="store_true", help="also add a managed block to AGENTS.md/CLAUDE.md/GEMINI.md"
@@ -673,14 +939,65 @@ def main(argv=None) -> int:
     rs = sub.add_parser("resume", help="resume a paused or interrupted task")
     rs.add_argument("task_id")
     rs.set_defaults(fn=cmd_resume)
+    cn = sub.add_parser("cancel", help="stop a task (background run ends now; a foreground run at its next step)")
+    cn.add_argument("task_id")
+    cn.set_defaults(fn=cmd_cancel)
+    mcl = sub.add_parser("mcp-client", help="use tools of MCP servers configured in [mcp_servers]")
+    mcl.add_argument(
+        "action", choices=["servers", "tools", "call", "health", "register", "enable", "disable", "rollback"]
+    )
+    mcl.add_argument("server", nargs="?")
+    mcl.add_argument("tool", nargs="?")
+    mcl.add_argument("--args", help="tool arguments or registration settings as a JSON object")
+    mcl.add_argument("--yes", action="store_true", help="approve a registration change or a potentially mutating call")
+    mcl.add_argument("--oauth", action="store_true", help="open browser consent for a configured public OAuth client")
+    mcl.add_argument("--json", action="store_true")
+    mcl.set_defaults(fn=cmd_mcp_client)
+    pm = sub.add_parser("permissions", help="show the [permissions] rules and which providers can honour them")
+    pm.add_argument("--json", action="store_true")
+    pm.set_defaults(fn=cmd_permissions)
     s = sub.add_parser("status", help="list tasks, or show one task's steps")
     s.add_argument("task_id", nargs="?")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_status)
-    ap = sub.add_parser("apply", help="owner: merge a verified task's branch into the checked-out branch (no push)")
+    ap = sub.add_parser(
+        "apply",
+        help="owner: bring a verified task's changes into your folder as uncommitted changes (no commit, no push)",
+    )
     ap.add_argument("task_id")
-    ap.add_argument("--yes", action="store_true", help="confirm the merge")
+    ap.add_argument("--yes", action="store_true", help="confirm")
+    ap.add_argument("--files", nargs="+", help="accept only these files (all or nothing)")
+    apply_modes = ap.add_mutually_exclusive_group()
+    apply_modes.add_argument(
+        "--commit",
+        dest="apply_mode",
+        action="store_const",
+        const="commit",
+        help='merge commit instead (old behaviour; or [apply] mode="commit")',
+    )
+    apply_modes.add_argument(
+        "--uncommitted",
+        dest="apply_mode",
+        action="store_const",
+        const="uncommitted",
+        help="write uncommitted changes even if the project configures commit mode",
+    )
     ap.set_defaults(fn=cmd_apply)
+    ua = sub.add_parser(
+        "unapply",
+        help="owner: undo the last apply of a task (uncommitted: reverse patch; commit: reset if newest, else revert)",
+    )
+    ua.add_argument("task_id")
+    ua.add_argument("--yes", action="store_true", help="confirm")
+    ua.set_defaults(fn=cmd_unapply)
+    ch = sub.add_parser("changes", help="files a task changed, with line counts (for per-file accept)")
+    ch.add_argument("task_id")
+    ch.add_argument("--json", action="store_true")
+    ch.set_defaults(fn=cmd_changes)
+    cp = sub.add_parser("checkpoints", help="the commits a task made, one per attempt")
+    cp.add_argument("task_id")
+    cp.add_argument("--json", action="store_true")
+    cp.set_defaults(fn=cmd_checkpoints)
     sub.add_parser("bench", help="cost per verified task by arm tag").set_defaults(fn=cmd_bench)
     h = sub.add_parser("handoff", help="search handoffs")
     h.add_argument("action", choices=["search"])
@@ -721,21 +1038,35 @@ def main(argv=None) -> int:
     c.add_argument("--provider", default="auto")
     c.add_argument("--session", help="chat session name; usage is grouped under it")
     c.add_argument("--resume", help="provider session id to continue")
+    c.add_argument("--model", help="model id for this message (default: the provider's chat setting)")
+    c.add_argument("--effort", help="reasoning effort for this message, one of the provider's declared levels")
+    c.add_argument("--image", action="append", help="attach an image file (providers with input.image)")
+    c.add_argument("--json-schema", help="JSON Schema (file or inline JSON) for a validated final answer")
+    c.add_argument("--fork", action="store_true", help="with --resume: continue as a new session (session.fork)")
+    c.add_argument("--max-budget-usd", type=float, help="stop the run at this estimated spend (budget.max_usd)")
+    c.add_argument("--search", action="store_true", help="allow live web search for this message")
     c.add_argument("--json", action="store_true")
     c.add_argument("--stream", action="store_true", help="print JSON-lines events (text, tool, done) as they happen")
     c.set_defaults(fn=cmd_chat)
-    ar = sub.add_parser("artifact", help="create one new txt/md/json/csv/html file fast (own branch, then apply)")
-    ar.add_argument("action", choices=["write", "generate", "formats"])
+    ar = sub.add_parser("artifact", help="create one file fast: text formats, svg, yaml, mermaid, zip (own branch)")
+    ar.add_argument("action", choices=["write", "generate", "build", "zip", "list", "formats"])
     ar.add_argument("path", nargs="?")
-    ar.add_argument("text", nargs="*", help="generate: what the file should contain (- reads stdin)")
-    ar.add_argument("--from", dest="source", help="write: read the content from this file (- or omitted: stdin)")
+    ar.add_argument(
+        "text", nargs="*", help="generate: what the file should contain (- reads stdin); zip: tracked files/folders"
+    )
+    ar.add_argument("--replace", action="store_true", help="make a new version of an existing tracked file")
+    ar.add_argument(
+        "--from", dest="source", help="write/build: read the content or JSON spec from this file (- or omitted: stdin)"
+    )
     ar.add_argument("--objective", help="write: the request, kept with the task")
     ar.add_argument("--provider", default="auto")
     ar.add_argument("--json", action="store_true")
     ar.set_defaults(fn=cmd_artifact)
     pv = sub.add_parser("providers", help="list, add, enable, disable or test providers")
     pv.add_argument(
-        "action", nargs="?", choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities"]
+        "action",
+        nargs="?",
+        choices=["list", "add", "set", "speed", "enable", "disable", "test", "capabilities", "registry"],
     )
     pv.add_argument("name", nargs="?")
     pv.add_argument("--base-url")
@@ -771,6 +1102,23 @@ def main(argv=None) -> int:
     from .cli_m4 import register as register_m4
 
     register_m4(sub)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Keep project arguments in argparse's normal position and preserve already-tokenized CLI arguments.
+    pos = 0
+    while pos < len(argv) and (argv[pos] in ("-C", "--project") or argv[pos].startswith("--project=")):
+        pos += 2 if argv[pos] in ("-C", "--project") else 1
+    try:
+        if pos < len(argv) and argv[pos].startswith("/"):
+            argv = argv[:pos] + _slash_args(argv[pos:])
+        elif pos < len(argv) and argv[pos] == "slash" and len(argv) == pos + 2 and argv[-1] != "--help":
+            import shlex
+
+            line = sys.stdin.read(32_769) if argv[-1] == "-" else argv[-1]
+            if len(line) > 32_768:
+                raise ValueError("slash command exceeds 32768 characters")
+            argv = argv[:pos] + _slash_args(shlex.split(line))
+    except ValueError as exc:
+        p.error(str(exc))
     args = p.parse_args(argv)
     if getattr(args, "cmd", None) == "providers":
         args.model_given = args.model is not None

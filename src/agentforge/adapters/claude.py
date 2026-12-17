@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 
 from ..usage import Usage, as_int
-from .base import Adapter, RunRequest, RunResult
-from .contract import SUPPORTED, UNSUPPORTED, Capability
+from .base import LONG_PROMPT, Adapter, RunRequest, RunResult
+from .contract import SUPPORTED, UNSUPPORTED, UNVERIFIED, Capability
+
+# The argument when the real prompt is piped on stdin (a long review prompt with its diff).
+STDIN_INSTRUCTION = "Follow the instructions given on standard input."
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -35,8 +38,31 @@ class ClaudeAdapter(Adapter):
         )
         return caps
 
+    def feature_support(self):
+        return {
+            "output.json_schema": Capability(SUPPORTED, "--json-schema (print mode)"),
+            "session.fork": Capability(SUPPORTED, "--fork-session with --resume"),
+            "budget.max_usd": Capability(SUPPORTED, "--max-budget-usd (client-side estimate, print mode)"),
+            "tools.web_search": Capability(SUPPORTED, "WebSearch/WebFetch tools in the default tool set"),
+            "input.image": Capability(UNSUPPORTED, "no image flag in print mode"),
+        }
+
+    def permission_support(self):
+        return {
+            "tools.deny_web": Capability(SUPPORTED, "--disallowedTools WebFetch WebSearch"),
+            "tools.deny_mcp": Capability(SUPPORTED, "--strict-mcp-config without --mcp-config loads no MCP server"),
+            "exec.command.sandboxed": Capability(
+                UNVERIFIED, "Bash sandboxing is a settings choice (macOS, Linux, WSL2), not a per-run flag"
+            ),
+        }
+
+    def stdin_text(self, req: RunRequest) -> str | None:
+        return req.prompt if len(req.prompt) > LONG_PROMPT else None
+
     def build_command(self, req: RunRequest) -> list[str]:
-        cmd = [self.binary, "-p", req.prompt]
+        # A long prompt (a review with its diff) goes on stdin; `claude -p` reads piped stdin with the prompt
+        # argument as the instruction (documented in the headless guide). Windows caps argv at 32,767 characters.
+        cmd = [self.binary, "-p", req.prompt if len(req.prompt) <= LONG_PROMPT else STDIN_INSTRUCTION]
         if req.on_event is not None:
             # Documented streaming mode: newline-delimited events, with token deltas.
             cmd += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -49,16 +75,28 @@ class ClaudeAdapter(Adapter):
             cmd += ["--model", req.model]
         if req.effort:
             cmd += ["--effort", req.effort]
-        if req.fast_start:
+        if getattr(req, "deny_web", False):
+            cmd += ["--disallowedTools", "WebFetch", "WebSearch"]
+        if req.fast_start or getattr(req, "deny_mcp", False):
             # Load no MCP servers for this run (there is no --mcp-config). Not --bare: bare mode ignores the
             # subscription login and needs an API key.
             cmd.append("--strict-mcp-config")
-        if req.tools is not None:
+        tools = req.tools
+        if req.web_search and tools not in (None, "default"):
+            # A trimmed tool list must still carry the web tools the caller asked for.
+            tools = ",".join(t for t in [*tools.split(","), "WebSearch", "WebFetch"] if t)
+        if tools is not None:
             # Documented `--tools`: "" for none, "default" for the default set, or a comma list of tool names.
             # Fewer tools means fewer tool definitions in every prompt.
-            cmd += ["--tools", req.tools]
+            cmd += ["--tools", tools]
+        if req.json_schema:
+            cmd += ["--json-schema", req.json_schema]
+        if req.max_budget_usd is not None:
+            cmd += ["--max-budget-usd", f"{float(req.max_budget_usd):g}"]
         if req.resume_session:
             cmd += ["--resume", req.resume_session]
+            if req.fork_session:
+                cmd.append("--fork-session")
         return cmd
 
     def stream_events(self, line: str) -> list[dict]:
@@ -95,11 +133,15 @@ class ClaudeAdapter(Adapter):
         if not isinstance(data, dict):
             return RunResult(False, error=(stderr or stdout or "no JSON output").strip()[:500], raw=stdout)
         u = data.get("usage") or {}
+        output_details = u.get("output_tokens_details")
         usage = Usage(
             input_tokens=as_int(u.get("input_tokens")),
             output_tokens=as_int(u.get("output_tokens")),
             cache_read_tokens=as_int(u.get("cache_read_input_tokens")),
             cache_write_tokens=as_int(u.get("cache_creation_input_tokens")),
+            reasoning_tokens=as_int(output_details.get("thinking_tokens"))
+            if isinstance(output_details, dict)
+            else None,
             cost_usd=data.get("total_cost_usd") if isinstance(data.get("total_cost_usd"), (int, float)) else None,
         )
         ok = not data.get("is_error") and returncode == 0
@@ -109,7 +151,12 @@ class ClaudeAdapter(Adapter):
         context_tokens = _last_context(stdout)
         return RunResult(
             ok=ok,
-            text=str(data.get("result") or ""),
+            # With --json-schema the validated answer is in `structured_output` (documented headless output).
+            text=(
+                json.dumps(data["structured_output"], ensure_ascii=False)
+                if data.get("structured_output") is not None
+                else str(data.get("result") or "")
+            ),
             usage=usage,
             session_id=data.get("session_id"),
             model=main,

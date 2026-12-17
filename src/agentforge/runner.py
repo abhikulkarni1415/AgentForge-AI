@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import cancel as C
 from . import gates as G
-from . import router
+from . import hooks, permissions, router
 from .adapters import RunRequest
 from .adapters.contract import note_substitution
 from .handoff import build_handoff
@@ -33,8 +35,13 @@ class Runner:
         self.config = config
         self.ledger = ledger
         self.adapters = adapters
-        # M2: optional extra context for the author prompt (pipeline.task_context). None keeps M1 behaviour.
-        self.context_fn = context_fn
+        from .m3 import features3
+        from .pipeline import Pipeline, features
+
+        self.pipeline = (
+            Pipeline(config, adapters, ledger) if features(config)["enabled"] or features3(config)["graph"] else None
+        )
+        self.context_fn = context_fn or (self.pipeline.task_context if self.pipeline else None)
 
     # ---------------------------------------------------------------- entry points
     def run(self, spec) -> Outcome:
@@ -59,6 +66,7 @@ class Runner:
         for s in self.ledger.steps(task_id):
             if s["status"] == "running":
                 self.ledger.finish_step(s["id"], "interrupted")
+        C.clear(self.config.state_dir, task_id)
         return self._drive(TaskSpec.from_dict(json.loads(row["spec"])))
 
     def revise(self, task_id: str, feedback: str) -> Outcome:
@@ -79,6 +87,22 @@ class Runner:
 
     # ---------------------------------------------------------------- main loop
     def _drive(self, spec) -> Outcome:
+        out = self._drive_core(spec)
+        if self.pipeline:
+            self.pipeline.record_task_outcome(spec, out)
+        row = self.ledger.task(spec.id)
+        if row is not None and row["worktree"] and Path(row["worktree"]).exists():
+            try:
+                ok, report = hooks.run(
+                    self.config, self.ledger, "post_task", spec.id, Path(row["worktree"]), out.status
+                )
+            except hooks.HookError as exc:
+                ok, report = False, str(exc)
+            if not ok:
+                out = Outcome(out.task_id, out.status, f"{out.detail} (post_task hook failed: {report[:300]})")
+        return out
+
+    def _drive_core(self, spec) -> Outcome:
         led, tid = self.ledger, spec.id
         ws = Workspace(self.config.root, tid, self.config.state_dir, branch=spec.branch)
         row = led.task(tid)
@@ -90,6 +114,13 @@ class Runner:
         steps = led.steps(tid)
         last_good = next((s["commit_sha"] for s in reversed(steps) if s["commit_sha"]), None)
         ws.reset_to(last_good or base)  # drop half-written edits from an interrupted step
+        try:
+            ok, report = hooks.run(self.config, led, "pre_task", tid, ws.path)
+        except hooks.HookError as exc:
+            ok, report = False, str(exc)
+        if not ok:
+            led.update_task(tid, status="paused")
+            return Outcome(tid, "paused", f"pre_task hook failed; no provider was called.\n{report}")
 
         if spec.kind != "coding":
             return self._text_task(spec, ws)
@@ -103,29 +134,50 @@ class Runner:
             ),
             "",
         )
-        # The author session a retry may continue: (provider, session_id) of the last author step, if it finished.
         last_author = next((s for s in reversed(steps) if s["name"] == "author"), None)
         prev = (
-            (last_author["provider"], last_author["session_id"])
+            (last_author["provider"], last_author["session_id"], last_author["session_context"])
             if last_author and last_author["status"] == "done" and last_author["session_id"]
             else None
         )
-        author = None
+        if (
+            spec.require_review
+            and last_author
+            and last_author["status"] == "done"
+            and last_good
+            and last_good == last_author["commit_sha"]
+            and (row["status"] == "needs_review" or self._pending_review(steps) is not None)
+        ):
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
+            result, feedback = self._verify(spec, ws, base, last_author["attempt"], last_author["provider"], "")
+            if result is not None:
+                return result
+
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
+            if self._cancelled(spec):
+                return self._cancel_outcome(spec)
+            selection = {}
             try:
-                author = router.pick("coding", spec, self.adapters, self.config, need_edit=True)
+                author = self._pick_author(spec, selection)
             except router.NoProvider as exc:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
-            resume = self._resumable(prev, author)
-            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author)
-            res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, resume_session=resume)
+            agent = self._author_agent(spec, author, selection.get("model"))
+            session_context = self._session_context(spec, author, selection, agent)
+            resume = self._resumable(prev, author, session_context)
+            prompt = (
+                self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author, agent)
+            )
+            res, sid = self._call(
+                spec, "author", attempt, author, prompt, ws.path, resume_session=resume, selection=selection
+            )
             if not res.ok and resume and res.error_kind not in PAUSABLE:
                 # The old session could not be continued (expired, deleted, ...): start fresh in the same attempt.
                 led.finish_step(sid, "resume_failed", detail=f"resume of {resume} failed: {res.error}"[:2000])
                 ws.reset_to(ws.head())
-                prompt = self._author_prompt(spec, feedback, author)
-                res, sid = self._call(spec, "author", attempt, author, prompt, ws.path)
+                prompt = self._author_prompt(spec, feedback, author, agent)
+                res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, selection=selection)
             prev = None
             if not res.ok:
                 led.finish_step(sid, "failed", detail=f"provider error: {res.error}")
@@ -135,46 +187,166 @@ class Runner:
                 feedback = f"The previous attempt failed with: {res.error}"
                 continue
             commit = ws.checkpoint(f"agentforge {tid}: attempt {attempt}")
-            led.finish_step(sid, "done", session_id=res.session_id, commit_sha=commit or ws.head())
+            led.finish_step(
+                sid, "done", session_id=res.session_id, commit_sha=commit or ws.head(), session_context=session_context
+            )
             if res.session_id:
-                prev = (author, res.session_id)
+                prev = (author, res.session_id, session_context)
 
-            ok, gate_report, results = self._gates(spec, ws, base, attempt)
-            if not ok:
-                missing = next((m for m in map(G.missing_tool, results) if m), None)
-                if missing:
-                    # The test command cannot run on this machine; another author attempt would only spend tokens.
-                    led.update_task(tid, status="paused")
-                    return Outcome(
-                        tid,
-                        "paused",
-                        f"the test command could not run here ({missing}). Install the tool or change the "
-                        f"acceptance command, then `agentforge resume {tid}`.",
-                    )
-                feedback = "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
-                continue
-            if not spec.require_review:
-                return self._finish(spec, ws, base, results, None, res.text)
-            verdict, issues = self._review(spec, ws, base, author, attempt)
-            if verdict == "approve":
-                return self._finish(spec, ws, base, results, "approved", res.text)
-            if verdict == "unavailable":
-                led.update_task(tid, status="needs_review")
-                return Outcome(tid, "needs_review", issues)
-            feedback = "An independent reviewer requested changes:\n" + issues
+            result, feedback = self._verify(spec, ws, base, attempt, author, res.text)
+            if result is not None:
+                return result
         led.update_task(tid, status="failed")
         return Outcome(
             tid, "failed", f"no verified result after {spec.max_attempts} attempts. Last feedback: {feedback[:400]}"
         )
 
+    def _verify(self, spec, ws, base, attempt, author, notes) -> tuple[Outcome | None, str]:
+        tid = spec.id
+        ok, gate_report, results = self._gates(spec, ws, base, attempt)
+        if not ok:
+            missing = next((m for m in map(G.missing_tool, results) if m), None)
+            if missing:
+                self.ledger.update_task(tid, status="paused")
+                return (
+                    Outcome(
+                        tid,
+                        "paused",
+                        f"the test command could not run here ({missing}). Install the tool or change the "
+                        f"acceptance command, then `agentforge resume {tid}`.",
+                    ),
+                    "",
+                )
+            return None, "Quality gates failed. Fix these and keep the other changes:\n" + gate_report
+        if self._cancelled(spec):
+            return self._cancel_outcome(spec), ""
+        if not spec.require_review:
+            return self._finish(spec, ws, base, results, None, notes), ""
+        verdict, issues = self._review(spec, ws, base, author, attempt)
+        if verdict == "approve":
+            return self._finish(spec, ws, base, results, "approved", notes), ""
+        if verdict == "unavailable":
+            self.ledger.update_task(tid, status="needs_review")
+            return Outcome(tid, "needs_review", issues), ""
+        return None, "An independent reviewer requested changes:\n" + issues
+
     # ---------------------------------------------------------------- pieces
-    def _resumable(self, prev, provider) -> str | None:
-        """The session a retry by `provider` continues: only its own last finished author session, if it can resume."""
-        if not prev or prev[0] != provider or not prev[1]:
+    @staticmethod
+    def _pending_review(steps) -> tuple[str, int] | None:
+        """(author provider, attempt) when the last attempt's author and gates finished but its review never gave a
+        verdict (the reviewer failed to run, or the run stopped during review)."""
+        last_author = next((i for i in range(len(steps) - 1, -1, -1) if steps[i]["name"] == "author"), None)
+        if last_author is None or steps[last_author]["status"] != "done":
+            return None
+        after = steps[last_author + 1 :]
+        if any(s["name"] == "external" for s in after):
+            return None
+        gate = next((s for s in reversed(after) if s["name"] == "gates" and s["status"] != "interrupted"), None)
+        if gate is None or gate["status"] != "done":
+            return None
+        review = next((s for s in reversed(after) if s["name"] == "review"), None)
+        if review is not None and review["status"] != "interrupted":
+            if review["status"] != "failed" or not (review["detail"] or "").startswith("reviewer error:"):
+                return None
+        author = steps[last_author]
+        return author["provider"], author["attempt"]
+
+    def _cancelled(self, spec) -> bool:
+        """`agentforge cancel` asked this task (or the workspace task it belongs to) to stop."""
+        ids = [spec.id] + [t.split(":", 1)[1] for t in (spec.tags or []) if t.startswith("workspace:")]
+        return any(C.requested(self.config.state_dir, i) for i in ids)
+
+    def _cancel_outcome(self, spec) -> Outcome:
+        self.ledger.update_task(spec.id, status="cancelled")
+        return Outcome(
+            spec.id, "cancelled", f"cancelled; the branch is kept. `agentforge resume {spec.id}` continues it."
+        )
+
+    def _pick_author(self, spec, selection) -> str:
+        """The coding author through the one routing policy; the decision is kept in the ledger."""
+        history, note = None, None
+        if router.unified(self.config) and not spec.provider:
+            from .m4 import adaptive_history
+
+            history, note = adaptive_history(
+                self.config, self.ledger, spec.objective, list(dict.fromkeys(self.config.routing.get("coding", [])))
+            )
+        explain: list[str] = []
+        try:
+            return router.pick(
+                "coding",
+                spec,
+                self.adapters,
+                self.config,
+                need_edit=True,
+                history=history,
+                explain=explain,
+                selection=selection,
+            )
+        finally:
+            if note:
+                explain.append(note)
+            self.ledger.event(spec.id, "route.decision", role="coding", explanation=explain[-12:], **selection)
+
+    def _author_agent(self, spec, provider, model):
+        from .agents import AgentRegistry
+        from .m3 import features3
+        from .plugins import active_plugins
+
+        if not features3(self.config)["agents"]:
+            return None
+        registry = AgentRegistry.load(
+            self.config.state_dir, extra=[a for p in active_plugins(self.config) for a in p.agents]
+        )
+        capability = "qa" if all(p.startswith("tests/") for p in spec.scope) else "coding"
+        candidates = registry.select([capability], limit=20)
+        if capability != "coding":
+            candidates += registry.select(["coding"], limit=20)
+        agent = next(
+            (
+                a
+                for a in candidates
+                if (model is not None or "*" in a.allowed_models)
+                and a.may_use_provider(provider, model)
+                and all(a.may_write(p) for p in spec.scope)
+            ),
+            None,
+        )
+        self.ledger.event(
+            spec.id,
+            "agent.decision",
+            capability=capability,
+            provider=provider,
+            agent=agent.id if agent else None,
+            calls=0,
+        )
+        return agent
+
+    def _session_context(self, spec, provider, selection, agent):
+        from .sensitivity import project_policy
+
+        adapter = type(self.adapters[provider])
+        data = {
+            "adapter": f"{adapter.__module__}.{adapter.__qualname__}",
+            "model": selection.get("model"),
+            "effort": selection.get("effort"),
+            "permissions": permissions.policy(self.config),
+            "sharing": project_policy(self.config),
+            "objective": spec.objective,
+            "scope": sorted(spec.scope),
+            "agent": asdict(agent) if agent else None,
+        }
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def _resumable(self, prev, provider, session_context) -> str | None:
+        """Continue the last finished author session only under the same execution context."""
+        if not prev or prev[0] != provider or prev[2] != session_context:
             return None
         return prev[1] if self.adapters[provider].capabilities.get("resume") else None
 
-    def _call(self, spec, step_name, attempt, provider, prompt, workdir, read_only=False, resume_session=None):
+    def _call(
+        self, spec, step_name, attempt, provider, prompt, workdir, read_only=False, resume_session=None, selection=None
+    ):
         pc = self.config.providers[provider]
         sid = self.ledger.start_step(spec.id, step_name, attempt, provider)
         req = RunRequest(
@@ -184,8 +356,10 @@ class Runner:
             max_turns=spec.max_turns or pc.max_turns,
             timeout_s=60 * (spec.timeout_minutes or pc.timeout_minutes),
             resume_session=resume_session,
-            model=pc.extra.get("model"),
+            model=pc.extra.get("model") if not selection else selection.get("model"),
+            effort=(selection or {}).get("effort"),
         )
+        permissions.apply(req, permissions.policy(self.config))
         res = self.adapters[provider].run(req)
         self.ledger.record_usage(
             spec.id,
@@ -193,12 +367,11 @@ class Runner:
             provider,
             res.usage,
             model=res.model,
-            raw=(res.raw or "")[-4000:],
             usage_raw=res.usage_raw,
             resumed_session=req.resume_session,
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
             **self.adapters[provider].accounting(),
-            facts=run_facts(req, res),
+            facts=run_facts(req, res, mode=(selection or {}).get("mode")),
         )
         note_substitution(self.ledger, spec.id, provider, req.model, res.model)
         return res, sid
@@ -249,13 +422,18 @@ class Runner:
         if not res.ok:
             self.ledger.finish_step(sid, "failed", detail=f"reviewer error: {res.error}")
             return "unavailable", f"reviewer {reviewer} failed: {res.error}"
-        verdict, issues = parse_verdict(res.text)
+        verdict, issues = parse_verdict(res.text, invalid="unavailable")
         note = "" if independent else " (same provider, fresh read-only session)"
+        detail = issues or verdict
+        if verdict == "unavailable":
+            detail = f"reviewer error: {issues}"
+        elif verdict == "changes" and issues:
+            detail = f"Reviewer requested changes:\n{issues}"
         self.ledger.finish_step(
             sid,
             "done" if verdict == "approve" else "failed",
             session_id=res.session_id,
-            detail=(issues or verdict) + note,
+            detail=detail + note,
         )
         return verdict, issues
 
@@ -294,7 +472,7 @@ class Runner:
             return "none"
         return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)
 
-    def _author_prompt(self, spec, feedback: str, provider: str | None = None) -> str:
+    def _author_prompt(self, spec, feedback: str, provider: str | None = None, agent=None) -> str:
         parts = [
             f"You are working in an isolated git worktree for task '{spec.id}'.",
             f"Objective:\n{spec.objective.strip()}",
@@ -302,8 +480,10 @@ class Runner:
             "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
             "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
         ]
+        if agent:
+            parts.append(f"Author role: {agent.role}. {agent.objective}")
         if self.context_fn is not None:
-            extra = self.context_fn(spec, provider)  # authorized for the provider that will read it
+            extra = self.context_fn(spec, provider)
             if extra:
                 parts.append(extra)
         if feedback:
@@ -353,7 +533,7 @@ class Runner:
         )
 
 
-def parse_verdict(text: str) -> tuple[str, str]:
+def parse_verdict(text: str, *, invalid: str = "changes") -> tuple[str, str]:
     for raw in reversed(_VERDICT.findall(text or "")):
         try:
             data = json.loads(raw)
@@ -363,4 +543,4 @@ def parse_verdict(text: str) -> tuple[str, str]:
         if v in ("approve", "changes"):
             issues = data.get("issues") or []
             return v, "\n".join(f"- {i}" for i in issues) if isinstance(issues, list) else str(issues)
-    return "changes", "- Reviewer did not return a valid verdict line; treat as not approved."
+    return invalid, "Reviewer did not return a valid verdict line. Review is still pending."

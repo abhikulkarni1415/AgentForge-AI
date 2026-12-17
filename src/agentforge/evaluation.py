@@ -6,11 +6,10 @@ Two kinds of measurement, never mixed:
   (estimated tokens) against a naive prompt that pastes the named files, retrieval accuracy against expected
   files/symbols, index build and update time, and cache lookup overhead. This is *context reduction*, not net token
   savings.
-- **Live** (`live_eval`): read-only `ask` requests per arm (A-G), with a hard call cap. Run on the owner's machine.
-  Reported per adapter kind (CLI and API separately), measured runs only; unmeasured runs are counted and excluded;
-  provider cache reads are not counted as Nexora savings (ledger input tokens already exclude them).
+- **Live** (`live_eval`): direct provider execution or read-only `ask` with a hard call cap. The report keeps
+  per-attempt provider usage, including cache traffic, and records the time of local answer validation.
 
-Arms: A direct provider (owner's bench scripts, outside this module), B M1 behaviour (all M2 stages off),
+Arms: A direct provider adapter with the unmodified prompt, B M1 behaviour (all M2 stages off),
 C routing, D routing + retrieval/index, E D + memory + cache, F E + compaction controller, G complete M2.
 """
 
@@ -21,6 +20,7 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 from .cache import AnalysisCache
 from .context import estimate_tokens
@@ -133,42 +133,134 @@ def _read(path: Path) -> str:
 
 
 def live_eval(
-    pipeline_factory, tasks: list[EvalTask], arm: str, max_calls: int, on_line=print, provider: str | None = None
+    pipeline_factory,
+    tasks: list[EvalTask],
+    arm: str,
+    max_calls: int,
+    on_line=print,
+    provider: str | None = None,
+    model: str | None = None,
+    mode: str = "auto",
 ) -> dict:
-    """Run tasks through `ask` for one arm. `pipeline_factory(overrides)` builds a Pipeline.
-
-    `provider` pins one provider for every arm (same-model comparison); without it routing chooses. Calls are
-    counted from what the pipeline actually sent, and each task may use only the calls still left under the cap.
-    """
-    if arm not in ARMS:
-        raise ValueError(f"arm must be one of {', '.join(ARMS)} (arm A is the owner's direct bench script)")
+    """Run one arm with a hard call cap. Pin a provider and model and use manual mode to hold routing fixed."""
+    if arm != "A" and arm not in ARMS:
+        raise ValueError(f"arm must be one of A, {', '.join(ARMS)}")
+    if arm == "A" and not provider:
+        raise ValueError("the direct arm needs --provider")
     if max_calls <= 0:
         raise ValueError("max_calls must be positive")
-    pipe = pipeline_factory(ARMS[arm])
+    pipe = pipeline_factory(ARMS.get(arm, ARMS["B"]))
+    if arm not in ("A", "G"):
+        pipe.f3["graph"] = False
+    session = f"eval-{arm}-{uuid4().hex[:12]}"
     results, calls = [], 0
     for t in tasks:
         if calls >= max_calls:
             on_line(f"call cap {max_calls} reached")
             break
-        rep = pipe.ask(t.prompt, session=f"eval-{arm}-{t.id}", provider=provider, max_calls=max_calls - calls)
+        started = time.perf_counter()
+        if arm == "A":
+            rep = _direct(pipe, t.prompt, provider, model)
+        else:
+            rep = pipe.ask(t.prompt, session=session, provider=provider, model=model, mode=mode, max_calls=1)
+        validation_started = time.perf_counter()
+        passed = rep.ok and bool(t.expect_text) and all(x.lower() in (rep.text or "").lower() for x in t.expect_text)
+        validation_s = time.perf_counter() - validation_started
         calls += rep.calls
-        passed = rep.ok and all(x.lower() in (rep.text or "").lower() for x in t.expect_text)
+        usages = [a["usage"] for a in rep.attempts]
+
+        totals = {}
+        for token_field in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
+            values = [u.get(token_field) for u in usages]
+            complete = len(values) == rep.calls and all(v is not None for v in values)
+            totals[token_field] = sum(values) if complete else None
+        input_tokens, output_tokens = totals["input_tokens"], totals["output_tokens"]
+        measured = input_tokens is not None and output_tokens is not None and rep.calls > 0
         results.append(
             {
                 "task": t.id,
                 "arm": arm,
                 "passed": passed,
                 "provider": rep.provider,
-                "input_tokens": rep.usage.get("input_tokens"),
-                "output_tokens": rep.usage.get("output_tokens"),
-                "measured": rep.usage.get("input_tokens") is not None and rep.usage.get("output_tokens") is not None,
+                "model": rep.model,
+                "input_tokens": input_tokens if rep.calls or rep.cache == "hit" else None,
+                "output_tokens": output_tokens if rep.calls or rep.cache == "hit" else None,
+                "cache_read_tokens": totals["cache_read_tokens"] if measured else None,
+                "cache_write_tokens": totals["cache_write_tokens"] if measured else None,
+                "measured": measured,
                 "cache": rep.cache,
                 "escalations": rep.escalations,
                 "calls": rep.calls,
+                "attempts": rep.attempts,
+                "seconds": round(validation_started - started, 6),
+                "validation_seconds": round(validation_s, 6),
+                "checks": len(t.expect_text),
+                "error": rep.error,
+                "index": rep.context.get("index"),
+                "graph": rep.context.get("graph"),
             }
         )
         on_line(f"{arm} {t.id}: {'pass' if passed else 'fail'}")
     return {"arm": arm, "calls": calls, "results": results}
+
+
+def _direct(pipe, prompt, provider, model):
+    from . import permissions
+    from .adapters import RunRequest
+    from .pipeline import Report
+    from .routing_policy import route, signals
+    from .sensitivity import redact
+
+    rules = permissions.policy(pipe.config)
+    decision = route(
+        prompt,
+        pipe.config,
+        pipe.adapters,
+        pipe.registry,
+        mode="manual",
+        provider=provider,
+        model=model,
+        from_repository=True,
+        requires=permissions.requires(rules, read_only=True),
+    )
+    if decision.refused:
+        return Report(False, provider=provider, error=decision.refused)
+    adapter = pipe.adapters[provider]
+    if not adapter.enforces_read_only:
+        return Report(False, provider=provider, error="the provider cannot enforce read-only operation")
+    pc = pipe.config.providers[provider]
+    req = RunRequest(
+        prompt,
+        pipe.root,
+        read_only=True,
+        model=decision.model,
+        effort=decision.effort,
+        tools=None if signals(prompt).intent == "code" else "",
+        max_turns=pc.max_turns,
+        timeout_s=60 * pc.timeout_minutes,
+    )
+    permissions.apply(req, rules)
+    started = time.perf_counter()
+    res = adapter.run(req)
+    return Report(
+        res.ok,
+        text=res.text,
+        provider=provider,
+        model=res.model or decision.model,
+        error=redact(res.error),
+        calls=1,
+        attempts=[
+            {
+                "provider": provider,
+                "model": res.model,
+                "requested_model": req.model,
+                "effort": req.effort,
+                "ok": res.ok,
+                "seconds": time.perf_counter() - started,
+                "usage": res.usage.to_dict(),
+            }
+        ],
+    )
 
 
 def summarize(results: list[dict], adapter_kind_of) -> dict:
@@ -181,19 +273,20 @@ def summarize(results: list[dict], adapter_kind_of) -> dict:
             key, {"tasks": 0, "verified": 0, "failed": 0, "tokens": 0, "failed_tokens": 0, "unmeasured_excluded": 0}
         )
         a["tasks"] += 1
+        a["verified" if r["passed"] else "failed"] += 1
         if not r["measured"]:
             a["unmeasured_excluded"] += 1
             continue
-        tok = (r["input_tokens"] or 0) + (r["output_tokens"] or 0)
+        tok = sum(r.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"))
         if r["passed"]:
-            a["verified"] += 1
             a["tokens"] += tok
         else:
-            a["failed"] += 1
             a["failed_tokens"] += tok
     for a in out.values():
         total = a["tokens"] + a["failed_tokens"]
-        a["tokens_per_verified_task"] = round(total / a["verified"]) if a["verified"] else None
+        a["tokens_per_verified_task"] = (
+            round(total / a["verified"]) if a["verified"] and not a["unmeasured_excluded"] else None
+        )
     return out
 
 

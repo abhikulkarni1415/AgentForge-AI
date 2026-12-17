@@ -48,6 +48,11 @@ plan = ["claude", "codex"]
 # Commands every task runs after each attempt, in addition to its own acceptance commands.
 always = []
 secret_scan = true
+
+[apply]
+# "uncommitted": `agentforge apply` writes a task's changes into your folder as uncommitted changes, so you review
+# them in your editor's Source Control and commit them yourself. "commit": the old merge commit.
+mode = "uncommitted"
 """
 
 

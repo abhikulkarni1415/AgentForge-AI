@@ -300,10 +300,12 @@ def import_skill(state_dir: Path, source: Path, name: str | None = None) -> Skil
     src = Path(source)
     default = src.parent.name if src.name.upper() == "SKILL.MD" else src.stem
     name = re.sub(r"[^a-z0-9-]+", "-", (name or default).lower()).strip("-") or "imported"
-    body = re.sub(r"^---\s*\n.*?\n---\s*\n?", "", text, flags=re.S)
+    imported = parse_skill(text, name)
+    triggers = ", ".join(dict.fromkeys(imported.triggers or [name, name.replace("-", " ")]))
+    paths = ", ".join(imported.paths)
     manifest = (
         f"---\nname: {name}\ndescription: Imported from {Path(source).name} (untrusted; review before enabling)\n"
-        f"status: disabled\ntools: read\n---\n{body}"
+        f"status: disabled\ntools: read\ntriggers: {triggers}\npaths: {paths}\n---\n{imported.body}"
     )
     dest = Path(state_dir) / "skills" / name / "SKILL.md"
     dest.parent.mkdir(parents=True, exist_ok=True)

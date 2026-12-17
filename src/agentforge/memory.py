@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .index import blob_hash
+from .index import dependency_hash
 from .sensitivity import LEVELS, allowed, classify, project_policy
 
 KINDS = ("fact", "observation", "hypothesis", "decision")
@@ -120,10 +120,10 @@ class Memory:
         level = max(detected, sensitivity or detected, key=LEVELS.index)
         if level == "secret":
             raise MemoryStoreError("memory never stores text that looks like a secret")
-        hashes = {}
-        for rel in watch or []:
-            p = self.root / rel
-            hashes[rel] = blob_hash(p.read_bytes()) if p.is_file() else None
+        try:
+            hashes = {rel: dependency_hash(self.root, rel) for rel in watch or []}
+        except (ValueError, OSError) as exc:
+            raise MemoryStoreError(f"could not watch dependency: {exc}") from exc
         now = time.time()
         cur = self.db.execute(
             "INSERT INTO memory(project,repo,kind,category,text,source,commit_sha,task_id,watch,sensitivity,created,"
@@ -205,8 +205,11 @@ class Memory:
         if row["expires_at"] and row["expires_at"] < time.time():
             return False
         for rel, old in json.loads(row["watch"] or "{}").items():
-            p = self.root / rel
-            now = blob_hash(p.read_bytes()) if p.is_file() else None
+            try:
+                now = dependency_hash(self.root, rel)
+            except (ValueError, OSError):
+                self.invalidate(row["id"], f"{rel} is no longer a readable project dependency")
+                return False
             if now != old:
                 self.invalidate(row["id"], f"{rel} changed")
                 return False

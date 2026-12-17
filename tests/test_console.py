@@ -109,11 +109,28 @@ def test_auto_text_route_skips_switched_off_or_paid_provider(repo):
     assert chat(cfg, led, ads, "hi", session="s1")["provider"] == "author"
 
 
-def test_auto_with_resume_keeps_the_planning_route(repo):
+def test_auto_changes_provider_and_keeps_only_compatible_native_sessions(repo):
     cfg, led, ads = _auto_setup(repo)
-    res = chat(cfg, led, ads, "hi", session="s1", resume="fake-1")
-    assert res["provider"] == "author" and res["route"] == "text"
-    assert ads["cheap"].calls == []
+    first = chat(cfg, led, ads, "hi", session="s1")
+    assert first["provider"] == "cheap"
+    second = chat(cfg, led, ads, "again", session="s1")
+    assert second["provider"] == "cheap"
+    assert ads["cheap"].calls[1].resume_session == first["session_id"]
+    third = chat(cfg, led, ads, "explain src/app.py", session="s1", resume=second["session_id"])
+    assert third["provider"] == "author" and ads["author"].calls[0].resume_session is None
+    assert "Previous question: again" in ads["author"].calls[0].prompt
+    assert third["agent"] == "research" and third["skills"] == ["explain-code"]
+    back = chat(cfg, led, ads, "hello again", session="s1")
+    assert back["provider"] == "cheap" and ads["cheap"].calls[2].resume_session is None
+
+
+def test_auto_does_not_share_repository_handoff_with_third_party(repo):
+    cfg, led, ads = _auto_setup(repo)
+    cfg.providers["cheap"].extra["data_class"] = "third_party"
+    chat(cfg, led, ads, "explain src/app.py", session="s")
+    res = chat(cfg, led, ads, "say hello", session="s")
+    assert res["provider"] == "cheap"
+    assert ads["cheap"].calls[0].prompt == "say hello"
 
 
 def test_unknown_usage_stays_unknown(repo):

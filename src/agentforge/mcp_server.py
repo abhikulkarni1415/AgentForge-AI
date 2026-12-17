@@ -39,6 +39,15 @@ def _schema(props: dict, required=()) -> dict:
 
 TOOLS = [
     {
+        "name": "agentforge_cancel",
+        "description": (
+            "Stop a task: a background run ends at once (with its provider processes), a run elsewhere stops "
+            "before its next step. Nothing is deleted; agentforge_resume continues it."
+        ),
+        "inputSchema": _schema({"task_id": {"type": "string"}}, ["task_id"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
         "name": "agentforge_graph_query",
         "description": (
             "Ask the local knowledge graph (M3): which tests cover X, what depends on Y, what changed. Returns cited "
@@ -273,6 +282,9 @@ class Server:
             raise ToolError("this is a multi-repo task but the project is not a workspace")
         argv = ["workspace", "run", str(path)] if multi else ["run", str(path)]
         return self._background(spec.id, argv)
+
+    def tool_agentforge_cancel(self, task_id: str) -> str:
+        return self._cli("cancel", self._check_id(task_id))
 
     def tool_agentforge_resume(self, task_id: str) -> str:
         self._check_id(task_id)

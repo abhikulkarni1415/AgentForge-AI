@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .gates import SECRET_PATTERNS
+from .sqlite_open import is_corruption, open_with_retry
 from .workspace import GitError, git
 
 INDEX_VERSION = 1
@@ -167,6 +168,31 @@ def blob_hash(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git's object id, not security
 
 
+def dependency_hash(root: Path, path: str) -> str | None:
+    """Hash a bounded project file. Reject paths that could read outside the index's data policy."""
+    rel = Path(path)
+    private_dirs = {".git", ".agentforge", ".aws", ".ssh", ".codex"}
+    if (
+        rel.is_absolute()
+        or any(part.casefold() in private_dirs or part == ".." for part in rel.parts)
+        or _match(rel.as_posix(), SENSITIVE + DEFAULT_EXCLUDE)
+    ):
+        raise ValueError("dependency must name a non-sensitive project file")
+    target = root / rel
+    if target.resolve() != target or target.is_symlink():
+        raise ValueError("dependency must name a project file without symlinks")
+    if not target.is_file():
+        return None
+    try:
+        with target.open("rb") as stream:
+            data = stream.read(DEFAULT_MAX_BYTES + 1)
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+    if len(data) > DEFAULT_MAX_BYTES:
+        raise ValueError("dependency exceeds the hashing limit")
+    return blob_hash(data)
+
+
 def _match(path: str, patterns) -> bool:
     name = path.rsplit("/", 1)[-1]
     return any(fnmatch.fnmatch(path, p) or fnmatch.fnmatch(name, p) for p in patterns)
@@ -257,19 +283,26 @@ class Index:
         self.policy = policy or Policy()
         self.recovered = False
         try:
-            self._open()
-        except sqlite3.DatabaseError:
+            open_with_retry(self._open, self._close_quietly)
+        except sqlite3.DatabaseError as exc:
+            if not is_corruption(exc):
+                raise
             # A corrupted index is only a cache: keep the bad file for inspection and start a fresh one.
             self.db.close()
             self.path.replace(self.path.with_name(self.path.name + f".corrupt-{int(time.time())}"))
             for extra in ("-wal", "-shm"):
                 Path(str(self.path) + extra).unlink(missing_ok=True)
-            self._open()
+            open_with_retry(self._open, self._close_quietly)
             self.recovered = True
         ver = self.db.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
         if ver is not None and int(ver[0]) != INDEX_VERSION:
             self.clear()
         self._set_meta()
+
+    def _close_quietly(self) -> None:
+        db = getattr(self, "db", None)
+        if db is not None:
+            db.close()
 
     def _open(self) -> None:
         self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
@@ -315,6 +348,7 @@ class Index:
         known = {r["path"]: r for r in self.db.execute("SELECT * FROM files WHERE worktree=?", (wt,))}
         stats = {"added": 0, "modified": 0, "deleted": 0, "renamed": 0, "unchanged": 0, "skipped": 0}
         gone = set(known) - set(paths)
+        changed = set(gone)
         gone_by_blob = {known[p]["blob"]: p for p in gone if known[p]["blob"]}
         self.db.execute("BEGIN")
         try:
@@ -329,6 +363,8 @@ class Index:
                     stats["unchanged"] += 1
                     continue
                 status = self._index_file(wt, rel, abs_path, st, head, row)
+                if status != "same" and (not status.startswith("skipped") or (row and row["status"] == "ok")):
+                    changed.add(rel)
                 if status == "same":
                     stats["unchanged"] += 1
                 elif status.startswith("skipped"):
@@ -355,6 +391,7 @@ class Index:
         stats["seconds"] = round(time.monotonic() - t0, 3)
         stats["db_bytes"] = sum(q.stat().st_size for q in (self.path, Path(str(self.path) + "-wal")) if q.exists())
         stats["head"] = head
+        stats["changed_paths"] = sorted(changed)
         return stats
 
     @staticmethod

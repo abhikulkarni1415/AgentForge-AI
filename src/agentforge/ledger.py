@@ -69,7 +69,7 @@ CREATE INDEX IF NOT EXISTS tasks_idem ON tasks(idem);
 CREATE TABLE IF NOT EXISTS steps(
   id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL, attempt INTEGER NOT NULL,
   status TEXT NOT NULL, provider TEXT, session_id TEXT, commit_sha TEXT, detail TEXT,
-  started REAL, ended REAL);
+  started REAL, ended REAL, session_context TEXT);
 CREATE TABLE IF NOT EXISTS usage(
   id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, step_id INTEGER, provider TEXT, model TEXT,
   input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
@@ -105,31 +105,38 @@ class Ledger:
 
     def _migrate(self) -> None:
         """Add columns introduced after a ledger was created. Old rows keep NULL there."""
-        have = {r["name"] for r in self.db.execute("PRAGMA table_info(usage)")}
-        for col, kind in (
-            ("usage_raw", "TEXT"),
-            ("reported_cost_usd", "REAL"),
-            ("usage_version", "INTEGER"),
-            # USAGE_VERSION 3
-            ("attempt_id", "TEXT"),
-            ("auth_mode", "TEXT"),
-            ("billing_mode", "TEXT"),
-            ("provenance", "TEXT"),
-            ("completeness", "TEXT"),
-            # USAGE_VERSION 4 (M2): routing and context facts; NULL = unknown
-            ("effort", "TEXT"),
-            ("mode", "TEXT"),
-            ("task_class", "TEXT"),
-            ("ttfo_s", "REAL"),
-            ("duration_s", "REAL"),
-            ("context_window", "INTEGER"),
-            ("num_turns", "INTEGER"),
-            ("compactions", "INTEGER"),
-            ("compact_pre_tokens", "INTEGER"),
-        ):
+        self._add_columns("steps", (("session_context", "TEXT"),))
+        self._add_columns(
+            "usage",
+            (
+                ("usage_raw", "TEXT"),
+                ("reported_cost_usd", "REAL"),
+                ("usage_version", "INTEGER"),
+                # USAGE_VERSION 3
+                ("attempt_id", "TEXT"),
+                ("auth_mode", "TEXT"),
+                ("billing_mode", "TEXT"),
+                ("provenance", "TEXT"),
+                ("completeness", "TEXT"),
+                # USAGE_VERSION 4 (M2): routing and context facts; NULL = unknown
+                ("effort", "TEXT"),
+                ("mode", "TEXT"),
+                ("task_class", "TEXT"),
+                ("ttfo_s", "REAL"),
+                ("duration_s", "REAL"),
+                ("context_window", "INTEGER"),
+                ("num_turns", "INTEGER"),
+                ("compactions", "INTEGER"),
+                ("compact_pre_tokens", "INTEGER"),
+            ),
+        )
+
+    def _add_columns(self, table, columns):
+        have = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+        for col, kind in columns:
             if col not in have:
                 try:
-                    self.db.execute(f"ALTER TABLE usage ADD COLUMN {col} {kind}")
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
                 except sqlite3.OperationalError as exc:  # another process added it first
                     if "duplicate column" not in str(exc):
                         raise
