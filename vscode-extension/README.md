@@ -178,10 +178,10 @@ panel. None of these commands calls a model provider, so they use no subscriptio
    python vscode-extension\build_vsix.py
    ```
 
-   This creates `vscode-extension\agentforge-kernel-0.5.12.vsix`. No Node.js or npm is needed.
+   This creates `vscode-extension\agentforge-kernel-0.5.13.vsix`. No Node.js or npm is needed.
 
 3. **Install it in VS Code.** Use one of these:
-   - `code --install-extension vscode-extension\agentforge-kernel-0.5.12.vsix`
+   - `code --install-extension vscode-extension\agentforge-kernel-0.5.13.vsix`
    - In VS Code: Extensions view (`Ctrl+Shift+X`) → `...` at the top → **Install from VSIX...** → pick the file.
 
 4. **Reload VS Code** (`Ctrl+Shift+P` → "Developer: Reload Window"). You should see `AgentForge: off` in the
@@ -252,7 +252,7 @@ Details are in [docs/MCP.md](../docs/MCP.md).
 
 ## Troubleshooting
 
-- **AgentForge panel still shows the old controls.** Install the 0.5.12 VSIX and reload the window. Confirm the
+- **AgentForge panel still shows the old controls.** Install the 0.5.13 VSIX and reload the window. Confirm the
   version on the AgentForge Kernel details page in Extensions.
 - **"command 'agentforge.chat.focus' not found":** the window still runs an older version, or the window was not
   reloaded. Reload the window. If it stays, update VS Code: the chat lives in the Secondary Side Bar, which needs a

@@ -2,7 +2,6 @@
 (function () {
   const vscode = acquireVsCodeApi();
   const $ = (s) => document.querySelector(s);
-  const WORDS = window.AGENTFORGE_WORDS || ["Thinking"];
   let state = { messages: [], sessions: [], providers: [], usage: null, projectState: "off" };
   let busyTimer = null;
   const saved = vscode.getState() || {};
@@ -49,8 +48,9 @@
     const div = document.createElement("div");
     div.className = "msg " + m.role;
     div.dataset.ts = m.ts;
-    if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "…")}</pre>`;
-    else div.innerHTML = activityHtml(m) + `<div class="body">${md(m.text)}${m.live ? '<span class="cursor">▍</span>' : ""}</div>`;
+    if (m.role === "log") div.innerHTML = `<pre>${esc(m.text || "")}</pre>`;
+    else div.innerHTML = activityHtml(m) + `<div class="body">${md(m.text)}${m.live && m.text ? '<span class="cursor">▍</span>' : ""}</div>`;
+    if (m.live && !m.text && !m.activity?.length) div.hidden = true;
     if (m.live) div.classList.add("live");
     if ((m.role === "assistant" && !m.live) || (m.role === "error" && m.provider)) {
       const u = m.usage || {};
@@ -208,11 +208,14 @@
   function renderImages() {
     const box = $("#images");
     box.innerHTML = "";
+    box.hidden = attachedImages.length === 0;
     attachedImages.forEach((p, i) => {
-      const chip = document.createElement("span");
+      const chip = document.createElement("button");
+      const name = p.split(/[\\/]/).pop();
       chip.className = "chip";
       chip.title = p;
-      chip.textContent = p.split(/[\\/]/).pop() + " ×";
+      chip.textContent = name + " ×";
+      chip.setAttribute("aria-label", `Remove ${name}`);
       chip.onclick = () => {
         attachedImages.splice(i, 1);
         renderImages();
@@ -230,28 +233,23 @@
     const picks = (vscode.getState() || {}).picks || {};
     const mine = picks[name] || {};
     $("#model-list").innerHTML = "";
-    effort.innerHTML = '<option value="">effort</option>';
-    if (!p) {
-      model.value = "";
-      model.disabled = true;
-      effort.disabled = true;
-      return;
-    }
-    (p.models || []).forEach((id) => {
+    effort.innerHTML = '<option value="">Default effort</option>';
+    (p?.models || []).forEach((id) => {
       const o = document.createElement("option");
       o.value = id;
       $("#model-list").appendChild(o);
     });
-    (p.efforts || []).forEach((lvl) => {
+    const efforts = p?.efforts || [];
+    efforts.forEach((lvl) => {
       const o = document.createElement("option");
       o.value = lvl;
       o.textContent = lvl;
       effort.appendChild(o);
     });
-    model.disabled = !p.model_select;
-    model.value = p.model_select ? mine.model || "" : "";
-    effort.disabled = !(p.efforts || []).length;
-    effort.value = (p.efforts || []).includes(mine.effort) ? mine.effort : "";
+    model.hidden = model.disabled = !p?.model_select;
+    model.value = model.disabled ? "" : mine.model || "";
+    effort.hidden = effort.disabled = efforts.length === 0;
+    effort.value = efforts.includes(mine.effort) ? mine.effort : "";
   }
 
   function savePicks() {
@@ -274,19 +272,18 @@
 
   function setBusy(on, label, since, stoppable = true) {
     clearInterval(busyTimer);
-    $("#status").classList.toggle("on", on);
+    $("#status").hidden = !on;
     $("#send").textContent = on ? "■" : "↑";
-    $("#send").title = on ? (stoppable ? "Stop (Esc)" : label) : "Send (Enter)";
+    $("#send").title = on ? (stoppable ? "Stop (Esc)" : label || "Working") : "Send (Enter)";
     $("#send").setAttribute("aria-label", $("#send").title);
     $("#send").disabled = on && !stoppable;
     for (const control of ["#session", "#new", "#delete"]) $(control).disabled = on;
     if (!on) return;
     const start = since || Date.now();
-    let i = Math.floor(Math.random() * WORDS.length);
+    $("#status-label").textContent = label || "Working";
     const tick = () => {
-      const secs = Math.round((Date.now() - start) / 1000);
-      if (secs % 3 === 0) i = (i + 1) % WORDS.length;
-      $("#status").innerHTML = `<span class="star">✻</span> ${WORDS[i]}… <span>(${secs}s · ${esc(label || "")}${stoppable ? " · Esc to stop" : ""})</span>`;
+      const secs = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      $("#status-time").textContent = `${secs}s`;
     };
     tick();
     busyTimer = setInterval(tick, 1000);
@@ -348,7 +345,7 @@
     $("#file-path-row").hidden = !create;
     $("#prompt").placeholder = create
       ? "Describe the file, or paste its exact content in a fenced code block."
-      : "Ask AgentForge… (Enter to send, Shift+Enter for a new line, / for commands)";
+      : "Ask AgentForge…";
     document.querySelector(".composer").classList.toggle("writing-file", create);
     vscode.setState({ ...vscode.getState(), mode });
   });
@@ -484,9 +481,12 @@
     } else if (m.type === "update") {
       const el = document.querySelector(`.msg[data-ts="${m.ts}"] pre`);
       if (el) {
+        const box = $("#messages");
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         const follow = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         el.textContent = m.text;
         if (follow) el.scrollTop = el.scrollHeight;
+        if (atBottom) box.scrollTop = box.scrollHeight;
       }
       const message = state.messages.find((item) => item.ts === m.ts);
       if (message) message.text = m.text;

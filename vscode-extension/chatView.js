@@ -331,7 +331,6 @@ class ChatViewProvider {
     const nonce = crypto.randomBytes(16).toString("base64");
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.css"));
     const js = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.js"));
-    const words = JSON.stringify(lib.STATUS_WORDS);
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
@@ -345,41 +344,47 @@ class ChatViewProvider {
   </div>
   <section class="view active" id="view-chat">
     <div class="sessions">
-      <select id="session" title="Chats"></select>
-      <button class="icon-btn" id="new" title="New chat">＋</button>
-      <button class="icon-btn" id="delete" title="Delete this chat">🗑</button>
+      <select id="session" aria-label="Chats"></select>
+      <button class="icon-btn" id="new" title="New chat" aria-label="New chat">+</button>
+      <button class="icon-btn" id="delete" title="Delete this chat" aria-label="Delete this chat">🗑︎</button>
     </div>
     <div id="messages"></div>
-    <div id="status"></div>
+    <div id="status" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="status-label" role="status"></span>
+      <span id="status-time" aria-hidden="true"></span>
+    </div>
     <div class="composer">
       <label class="file-path" id="file-path-row" hidden>File path
         <input id="file-path" placeholder="docs/guide.md" autocomplete="off" spellcheck="false">
       </label>
-      <textarea id="prompt" rows="2" placeholder="Ask AgentForge…  (Enter to send, Shift+Enter for a new line, / for commands)"></textarea>
-      <div class="row">
-        <button class="icon-btn" id="attach" title="Add the open file or selection">＠</button>
-        <select id="mode" title="Mode">
-          <option value="auto">Auto · answer or change files</option>
-          <option value="create">Create file</option>
-          <option value="ask">Ask · read-only</option>
-          <option value="plan">Plan · across repos</option>
-          <option value="task">Task · isolated worktree</option>
-        </select>
-        <select id="provider" title="Provider"><option value="auto">Auto</option></select>
-        <input id="model" list="model-list" placeholder="model" title="Model for Ask (pick a provider first; empty = its default)" disabled>
-        <datalist id="model-list"></datalist>
-        <select id="effort" title="Reasoning effort for Ask (pick a provider first)" disabled><option value="">effort</option></select>
-        <label id="web-label" title="Allow live web search for this Ask message (refused if the project denies web)"><input type="checkbox" id="web"> web</label>
-        <button id="image" title="Attach an image to the next Ask message (providers that accept images)">🖼</button>
-        <span id="images" class="images"></span>
-        <span class="spacer"></span>
-        <button class="primary" id="send" title="Send (Enter)">↑</button>
+      <textarea id="prompt" rows="2" aria-label="Message" title="Shift+Enter for a new line. Type / for commands." placeholder="Ask AgentForge…"></textarea>
+      <div id="images" class="images" hidden></div>
+      <div class="composer-toolbar">
+        <div class="composer-options">
+          <select id="mode" title="Mode" aria-label="Mode">
+            <option value="auto" title="Answer questions or change files">Auto mode</option>
+            <option value="create">Create file</option>
+            <option value="ask">Ask (read-only)</option>
+            <option value="plan" title="Plan a change across repositories">Plan</option>
+            <option value="task" title="Run a task in an isolated worktree">Task</option>
+          </select>
+          <select id="provider" title="Provider" aria-label="Provider"><option value="auto">Auto</option></select>
+          <input id="model" list="model-list" placeholder="Default model" aria-label="Model" title="Model for Ask" hidden disabled>
+          <datalist id="model-list"></datalist>
+          <select id="effort" title="Reasoning effort for Ask" aria-label="Reasoning effort" hidden disabled><option value="">Default effort</option></select>
+        </div>
+        <div class="composer-actions">
+          <button class="icon-btn" id="attach" title="Add the open file or selection" aria-label="Add the open file or selection">@</button>
+          <button class="icon-btn" id="image" title="Attach an image to the next Ask message">Image</button>
+          <label id="web-label" title="Allow live web search if the project permits it"><input type="checkbox" id="web"> Web</label>
+          <button class="primary" id="send" title="Send (Enter)" aria-label="Send (Enter)">↑</button>
+        </div>
       </div>
     </div>
     <div class="footer">
       <button id="tokens" title="Who used how many tokens">Tokens: —</button>
       <span id="context" title="How full the provider's context window was after the last answer"></span>
-      <span class="spacer"></span><span>Merging stays with you</span>
     </div>
   </section>
   <section class="view" id="view-providers">
@@ -399,7 +404,6 @@ class ChatViewProvider {
   </section>
   <div id="toast"></div>
 </div>
-<script nonce="${nonce}">window.AGENTFORGE_WORDS = ${words};</script>
 <script nonce="${nonce}" src="${js}"></script>
 </body></html>`;
   }

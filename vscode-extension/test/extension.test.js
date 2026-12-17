@@ -6,6 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const Module = require("module");
+const vm = require("node:vm");
 const lib = require("../lib");
 
 // ---------------------------------------------------------------- pure helpers
@@ -178,8 +179,72 @@ test("panel HTML has a strict CSP and every element the script uses", () => {
   const ids = [...script.matchAll(/\$\("#([a-z-]+)/g)].map((m) => m[1]);
   assert.ok(ids.length > 10);
   for (const id of new Set(ids)) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
-  for (const w of ["Fetching", "Ebbing"]) assert.ok(html.includes(w));
+  assert.match(html, /class="composer-options"[\s\S]*id="provider"[\s\S]*class="composer-actions"[\s\S]*id="send"/);
+  assert.match(html, /id="model"[^>]*hidden disabled/);
+  assert.match(html, /id="effort"[^>]*hidden disabled/);
+  assert.match(html, /id="status-label" role="status"/);
   ext.deactivate();
+});
+
+test("composer shows available provider settings and keeps stop and send accessible", () => {
+  const elements = new Map();
+  function element() {
+    return {
+      value: "",
+      style: {},
+      dataset: {},
+      children: [],
+      listeners: {},
+      classList: { toggle() {} },
+      get options() { return [{ value: "auto" }, ...this.children]; },
+      appendChild(child) { this.children.push(child); },
+      querySelector: element,
+      addEventListener(event, listener) { this.listeners[event] = listener; },
+      dispatchEvent(event) { this.listeners[event.type]?.(event); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const find = (selector) => {
+    if (!elements.has(selector)) elements.set(selector, element());
+    return elements.get(selector);
+  };
+  const events = {};
+  const sent = [];
+  const vscode = { getState: () => ({}), setState() {}, postMessage: (message) => sent.push(message) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "media", "main.js"), "utf8"), {
+    acquireVsCodeApi: () => vscode,
+    document: { querySelector: find, querySelectorAll: () => [], createElement: element, addEventListener() {} },
+    window: { addEventListener: (type, handler) => { events[type] = handler; } },
+    Event,
+    clearInterval() {},
+    setInterval() {},
+  });
+  const post = (data) => events.message({ data });
+  post({ type: "state", projectState: "workspace", providers: [
+    { name: "codex", enabled: true, supported: true, model_select: true, efforts: ["low"] },
+  ] });
+  assert.ok(find("#model").hidden && find("#effort").hidden);
+  find("#provider").value = "codex";
+  find("#provider").listeners.change();
+  assert.ok(!find("#model").hidden && !find("#effort").hidden);
+  find("#model").value = "gpt-example";
+  find("#effort").value = "low";
+
+  post({ type: "busy", on: true, label: "Reviewing changes" });
+  assert.strictEqual(find("#status-label").textContent, "Reviewing changes");
+  assert.strictEqual(find("#send")["aria-label"], "Stop (Esc)");
+  find("#send").listeners.click();
+  assert.strictEqual(sent.at(-1).type, "stop");
+
+  post({ type: "busy", on: false });
+  assert.ok(find("#status").hidden);
+  assert.strictEqual(find("#send")["aria-label"], "Send (Enter)");
+  find("#mode").value = "ask";
+  find("#prompt").value = "Describe this file";
+  find("#send").listeners.click();
+  assert.strictEqual(sent.at(-1).type, "send");
+  assert.strictEqual(sent.at(-1).model, "gpt-example");
+  assert.strictEqual(sent.at(-1).effort, "low");
 });
 
 test("CLI version check", () => {
