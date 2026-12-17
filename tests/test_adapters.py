@@ -83,6 +83,14 @@ def test_claude_error_and_missing_usage_is_unknown():
     assert not ClaudeAdapter().parse("not json", "boom", 1).ok
 
 
+def test_claude_reasoning_is_a_breakdown_of_reported_output():
+    data = json.loads(CLAUDE_OK)
+    assert ClaudeAdapter().parse(CLAUDE_OK, "", 0).usage.reasoning_tokens is None
+    data["usage"]["output_tokens_details"] = {"thinking_tokens": 3}
+    result = ClaudeAdapter().parse(json.dumps(data), "", 0)
+    assert (result.usage.output_tokens, result.usage.reasoning_tokens) == (5, 3)
+
+
 def test_codex_parse_and_sandbox(tmp_path):
     ad = CodexAdapter()
     r = ad.parse(CODEX_OK, "", 0)
@@ -100,6 +108,14 @@ def test_codex_parse_and_sandbox(tmp_path):
     resume = ad.build_command(RunRequest("x", tmp_path, resume_session="th-9"))
     # exec options before `resume`, then the session id and the prompt last
     assert resume[-3:] == ["resume", "th-9", "x"] and resume.index("--sandbox") < resume.index("resume")
+
+
+def test_codex_completed_turns_can_have_partial_usage():
+    missing = json.dumps({"type": "turn.completed", "usage": {"output_tokens": 3}})
+    result = CodexAdapter().parse(f"{CODEX_OK}\n{missing}", "", 0)
+    assert result.ok and result.num_turns == 2
+    assert result.usage.output_tokens == 10
+    assert result.usage.input_tokens is result.usage.cache_read_tokens is result.usage.reasoning_tokens is None
 
 
 def test_cli_output_is_decoded_as_utf8_whatever_the_locale(tmp_path, monkeypatch):

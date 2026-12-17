@@ -95,6 +95,21 @@ def test_registry_model_must_be_enabled(env):
     assert any("not listed" in e for e in d.explanation)
 
 
+def test_task_mode_selects_only_enabled_profile_models(env):
+    cfg, adapters, reg = env('\n[routing_models.codex]\nfast = "short"\ndeep = "long"\n')
+    for name, levels in (("short", ["low"]), ("long", ["high"])):
+        reg.add_manual(cfg, adapters, "codex", name, None, levels)
+    reg.set_state("codex", "short", "enable")
+    fast = route("hi", cfg, adapters, reg, provider="codex")
+    assert (fast.model, fast.effort) == ("short", "low")
+    assert any("model profile requested" in e for e in fast.explanation)
+    deep = route("refactor across several services", cfg, adapters, reg, provider="codex")
+    assert deep.mode == "deep" and deep.model != "long"
+    reg.set_state("codex", "long", "enable")
+    deep = route("refactor across several services", cfg, adapters, reg, provider="codex")
+    assert (deep.model, deep.effort) == ("long", "high")
+
+
 def test_history_reorders_only_with_enough_runs(env):
     cfg, adapters, reg = env()
     cfg.routing["coding"] = ["claude", "codex"]

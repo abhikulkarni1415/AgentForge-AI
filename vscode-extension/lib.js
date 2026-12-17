@@ -205,6 +205,17 @@ const SLASH = {
   "/status": "Show AgentForge tasks",
   "/usage": "Show token use per provider",
   "/providers": "Show and connect providers",
+  "/mcp": "Manage MCP servers and call tools",
+  "/plugins": "Manage project plugins",
+  "/skills": "Inspect and manage skills",
+  "/agents": "Inspect and manage agents",
+  "/models": "Inspect and manage models",
+  "/context": "Inspect context and checkpoints",
+  "/memory": "Recall and manage project memory",
+  "/knowledge": "Inspect the persistent project knowledge",
+  "/compact": "Save a context checkpoint",
+  "/resume": "Recover a context checkpoint",
+  "/diagnostics": "Show runtime and enabled intelligence stages",
 };
 
 function parseSlash(text) {

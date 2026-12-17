@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import cancel as C
@@ -34,8 +35,13 @@ class Runner:
         self.config = config
         self.ledger = ledger
         self.adapters = adapters
-        # M2: optional extra context for the author prompt (pipeline.task_context). None keeps M1 behaviour.
-        self.context_fn = context_fn
+        from .m3 import features3
+        from .pipeline import Pipeline, features
+
+        self.pipeline = (
+            Pipeline(config, adapters, ledger) if features(config)["enabled"] or features3(config)["graph"] else None
+        )
+        self.context_fn = context_fn or (self.pipeline.task_context if self.pipeline else None)
 
     # ---------------------------------------------------------------- entry points
     def run(self, spec) -> Outcome:
@@ -82,6 +88,8 @@ class Runner:
     # ---------------------------------------------------------------- main loop
     def _drive(self, spec) -> Outcome:
         out = self._drive_core(spec)
+        if self.pipeline:
+            self.pipeline.record_task_outcome(spec, out)
         row = self.ledger.task(spec.id)
         if row is not None and row["worktree"] and Path(row["worktree"]).exists():
             try:
@@ -126,10 +134,9 @@ class Runner:
             ),
             "",
         )
-        # The author session a retry may continue: (provider, session_id) of the last author step, if it finished.
         last_author = next((s for s in reversed(steps) if s["name"] == "author"), None)
         prev = (
-            (last_author["provider"], last_author["session_id"])
+            (last_author["provider"], last_author["session_id"], last_author["session_context"])
             if last_author and last_author["status"] == "done" and last_author["session_id"]
             else None
         )
@@ -150,20 +157,27 @@ class Runner:
         for attempt in range(attempts_used + 1, spec.max_attempts + 1):
             if self._cancelled(spec):
                 return self._cancel_outcome(spec)
+            selection = {}
             try:
-                author = self._pick_author(spec)
+                author = self._pick_author(spec, selection)
             except router.NoProvider as exc:
                 led.update_task(tid, status="paused")
                 return Outcome(tid, "paused", str(exc))
-            resume = self._resumable(prev, author)
-            prompt = self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author)
-            res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, resume_session=resume)
+            agent = self._author_agent(spec, author, selection.get("model"))
+            session_context = self._session_context(spec, author, selection, agent)
+            resume = self._resumable(prev, author, session_context)
+            prompt = (
+                self._followup_prompt(spec, feedback) if resume else self._author_prompt(spec, feedback, author, agent)
+            )
+            res, sid = self._call(
+                spec, "author", attempt, author, prompt, ws.path, resume_session=resume, selection=selection
+            )
             if not res.ok and resume and res.error_kind not in PAUSABLE:
                 # The old session could not be continued (expired, deleted, ...): start fresh in the same attempt.
                 led.finish_step(sid, "resume_failed", detail=f"resume of {resume} failed: {res.error}"[:2000])
                 ws.reset_to(ws.head())
-                prompt = self._author_prompt(spec, feedback, author)
-                res, sid = self._call(spec, "author", attempt, author, prompt, ws.path)
+                prompt = self._author_prompt(spec, feedback, author, agent)
+                res, sid = self._call(spec, "author", attempt, author, prompt, ws.path, selection=selection)
             prev = None
             if not res.ok:
                 led.finish_step(sid, "failed", detail=f"provider error: {res.error}")
@@ -173,9 +187,11 @@ class Runner:
                 feedback = f"The previous attempt failed with: {res.error}"
                 continue
             commit = ws.checkpoint(f"agentforge {tid}: attempt {attempt}")
-            led.finish_step(sid, "done", session_id=res.session_id, commit_sha=commit or ws.head())
+            led.finish_step(
+                sid, "done", session_id=res.session_id, commit_sha=commit or ws.head(), session_context=session_context
+            )
             if res.session_id:
-                prev = (author, res.session_id)
+                prev = (author, res.session_id, session_context)
 
             result, feedback = self._verify(spec, ws, base, attempt, author, res.text)
             if result is not None:
@@ -246,7 +262,7 @@ class Runner:
             spec.id, "cancelled", f"cancelled; the branch is kept. `agentforge resume {spec.id}` continues it."
         )
 
-    def _pick_author(self, spec) -> str:
+    def _pick_author(self, spec, selection) -> str:
         """The coding author through the one routing policy; the decision is kept in the ledger."""
         history, note = None, None
         if router.unified(self.config) and not spec.provider:
@@ -258,20 +274,79 @@ class Runner:
         explain: list[str] = []
         try:
             return router.pick(
-                "coding", spec, self.adapters, self.config, need_edit=True, history=history, explain=explain
+                "coding",
+                spec,
+                self.adapters,
+                self.config,
+                need_edit=True,
+                history=history,
+                explain=explain,
+                selection=selection,
             )
         finally:
             if note:
                 explain.append(note)
-            self.ledger.event(spec.id, "route.decision", role="coding", explanation=explain[-12:])
+            self.ledger.event(spec.id, "route.decision", role="coding", explanation=explain[-12:], **selection)
 
-    def _resumable(self, prev, provider) -> str | None:
-        """The session a retry by `provider` continues: only its own last finished author session, if it can resume."""
-        if not prev or prev[0] != provider or not prev[1]:
+    def _author_agent(self, spec, provider, model):
+        from .agents import AgentRegistry
+        from .m3 import features3
+        from .plugins import active_plugins
+
+        if not features3(self.config)["agents"]:
+            return None
+        registry = AgentRegistry.load(
+            self.config.state_dir, extra=[a for p in active_plugins(self.config) for a in p.agents]
+        )
+        capability = "qa" if all(p.startswith("tests/") for p in spec.scope) else "coding"
+        candidates = registry.select([capability], limit=20)
+        if capability != "coding":
+            candidates += registry.select(["coding"], limit=20)
+        agent = next(
+            (
+                a
+                for a in candidates
+                if (model is not None or "*" in a.allowed_models)
+                and a.may_use_provider(provider, model)
+                and all(a.may_write(p) for p in spec.scope)
+            ),
+            None,
+        )
+        self.ledger.event(
+            spec.id,
+            "agent.decision",
+            capability=capability,
+            provider=provider,
+            agent=agent.id if agent else None,
+            calls=0,
+        )
+        return agent
+
+    def _session_context(self, spec, provider, selection, agent):
+        from .sensitivity import project_policy
+
+        adapter = type(self.adapters[provider])
+        data = {
+            "adapter": f"{adapter.__module__}.{adapter.__qualname__}",
+            "model": selection.get("model"),
+            "effort": selection.get("effort"),
+            "permissions": permissions.policy(self.config),
+            "sharing": project_policy(self.config),
+            "objective": spec.objective,
+            "scope": sorted(spec.scope),
+            "agent": asdict(agent) if agent else None,
+        }
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def _resumable(self, prev, provider, session_context) -> str | None:
+        """Continue the last finished author session only under the same execution context."""
+        if not prev or prev[0] != provider or prev[2] != session_context:
             return None
         return prev[1] if self.adapters[provider].capabilities.get("resume") else None
 
-    def _call(self, spec, step_name, attempt, provider, prompt, workdir, read_only=False, resume_session=None):
+    def _call(
+        self, spec, step_name, attempt, provider, prompt, workdir, read_only=False, resume_session=None, selection=None
+    ):
         pc = self.config.providers[provider]
         sid = self.ledger.start_step(spec.id, step_name, attempt, provider)
         req = RunRequest(
@@ -281,7 +356,8 @@ class Runner:
             max_turns=spec.max_turns or pc.max_turns,
             timeout_s=60 * (spec.timeout_minutes or pc.timeout_minutes),
             resume_session=resume_session,
-            model=pc.extra.get("model"),
+            model=pc.extra.get("model") if not selection else selection.get("model"),
+            effort=(selection or {}).get("effort"),
         )
         permissions.apply(req, permissions.policy(self.config))
         res = self.adapters[provider].run(req)
@@ -291,12 +367,11 @@ class Runner:
             provider,
             res.usage,
             model=res.model,
-            raw=(res.raw or "")[-4000:],
             usage_raw=res.usage_raw,
             resumed_session=req.resume_session,
             cumulative_cost=self.adapters[provider].capabilities.get("cumulative_cost_on_resume", False),
             **self.adapters[provider].accounting(),
-            facts=run_facts(req, res),
+            facts=run_facts(req, res, mode=(selection or {}).get("mode")),
         )
         note_substitution(self.ledger, spec.id, provider, req.model, res.model)
         return res, sid
@@ -397,7 +472,7 @@ class Runner:
             return "none"
         return "\n\n".join(f"[{r['task_id']}]\n{r['body'][:1200]}" for r in rows)
 
-    def _author_prompt(self, spec, feedback: str, provider: str | None = None) -> str:
+    def _author_prompt(self, spec, feedback: str, provider: str | None = None, agent=None) -> str:
         parts = [
             f"You are working in an isolated git worktree for task '{spec.id}'.",
             f"Objective:\n{spec.objective.strip()}",
@@ -405,8 +480,10 @@ class Runner:
             "The task is done when these commands pass:\n" + "\n".join(f"- {c}" for c in spec.acceptance),
             "Relevant handoffs from earlier tasks (verify before relying on them):\n" + self._prior(spec),
         ]
+        if agent:
+            parts.append(f"Author role: {agent.role}. {agent.objective}")
         if self.context_fn is not None:
-            extra = self.context_fn(spec, provider)  # authorized for the provider that will read it
+            extra = self.context_fn(spec, provider)
             if extra:
                 parts.append(extra)
         if feedback:

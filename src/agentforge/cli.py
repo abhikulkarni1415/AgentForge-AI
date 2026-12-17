@@ -55,7 +55,7 @@ def cmd_enable(args) -> int:
     state_dir.mkdir(exist_ok=True)
     cfg_path = state_dir / "config.toml"
     if not cfg_path.exists():
-        cfg_path.write_text(DEFAULT_TOML)
+        cfg_path.write_text(DEFAULT_TOML + "\n[m2]\nenabled = true\n\n[m3]\nenabled = true\n", encoding="utf-8")
     exclude = Path(git(root, "rev-parse", "--git-path", "info/exclude"))
     exclude = exclude if exclude.is_absolute() else root / exclude
     exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -103,13 +103,7 @@ def cmd_run(args) -> int:
     if args.tag:
         spec.tags = sorted(set(spec.tags) | set(args.tag))
     cfg, led = _open(root)
-    adapters = build_adapters(cfg)
-    from .pipeline import Pipeline, features
-
-    pipe = Pipeline(cfg, adapters, led, root) if features(cfg)["enabled"] else None
-    out = Runner(cfg, led, adapters, context_fn=pipe.task_context if pipe else None).run(spec)
-    if pipe is not None:
-        pipe.record_task_outcome(spec, out)
+    out = Runner(cfg, led, build_adapters(cfg)).run(spec)
     _capture(cfg, led, out.task_id)
     _print_outcome(led, out)
     return 0 if out.status in ("awaiting_approval", "completed") else 2
@@ -156,14 +150,25 @@ def cmd_mcp_client(args) -> int:
     try:
         if args.action == "servers":
             data = {
-                n: {"command": s["command"], "env": s["env"], "allow_tools": s["allow_tools"]}
+                n: {k: s[k] for k in ("enabled", "env", "allow_tools", "timeout_s")}
+                | {"transport": "http" if "url" in s else "stdio", "oauth": bool(s.get("oauth"))}
                 for n, s in M.servers(cfg).items()
             }
-            text = "\n".join(f"  {n:<16} {' '.join(d['command'])}" for n, d in data.items()) or "no [mcp_servers]"
+            text = "\n".join(f"  {n:<16} {'enabled' if d['enabled'] else 'disabled'}" for n, d in data.items())
+        elif args.action in ("register", "enable", "disable", "rollback"):
+            if not args.yes or not args.server:
+                raise M.MCPError("name the server and pass --yes to approve the registration change")
+            entry = json.loads(args.args) if args.args else None
+            M.configure(cfg, args.action, args.server, entry, interactive=args.oauth)
+            data = {"ok": True, "server": args.server, "action": args.action}
+            text = f"{args.server}: {args.action} succeeded"
+        elif args.action == "health":
+            data = M.health(cfg, args.server, interactive=args.oauth)
+            text = f"{args.server}: MCP {data['protocol']}, {data['tools']} tools"
         elif args.action == "tools":
             if not args.server:
                 sys.exit("error: name the server")
-            data = M.list_tools(cfg, args.server)
+            data = M.list_tools(cfg, args.server, interactive=args.oauth)
             text = "\n".join(
                 f"  {t['name']:<28} {'read-only' if t['read_only'] else 'may change'}"
                 f"{'' if t['allowed'] else ' (not allowed)'}  {t['description'][:60]}"
@@ -175,7 +180,7 @@ def cmd_mcp_client(args) -> int:
             arguments = json.loads(args.args) if args.args else {}
             if not isinstance(arguments, dict):
                 sys.exit("error: --args must be a JSON object")
-            data = M.call_tool(cfg, args.server, args.tool, arguments, approve=args.yes)
+            data = M.call_tool(cfg, args.server, args.tool, arguments, approve=args.yes, interactive=args.oauth)
             text = f"[{data['data_notice']}]\n{data['text']}"
     except (M.MCPError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -888,11 +893,39 @@ def _print_ws_outcome(led, task_id, out) -> None:
         print(f"  warning: {unknown} run(s) reported no usage; they are recorded as unknown, not zero")
 
 
+_SLASH = {
+    "/mcp": ("mcp-client", "servers"),
+    "/plugins": ("plugins", "list"),
+    "/skills": ("skills", "list"),
+    "/agents": ("agents", "list"),
+    "/models": ("models", "list"),
+    "/context": ("context", "status"),
+    "/memory": ("memory", "recall"),
+    "/knowledge": ("knowledge", "report"),
+    "/usage": ("usage",),
+    "/compact": ("context", "compact"),
+    "/resume": ("context", "resume"),
+    "/diagnostics": ("runtime",),
+}
+
+
+def _slash_args(words):
+    command, *rest = words or [""]
+    target = _SLASH.get(command)
+    if target is None:
+        raise ValueError("unknown local slash command; available commands: " + ", ".join(_SLASH))
+    if command in ("/compact", "/resume"):
+        return [*target, *rest]
+    return [target[0], *rest] if rest else list(target)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="agentforge", description="AgentForge Kernel")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("-C", "--project", help="project directory (default: current)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    slash = sub.add_parser("slash", help="run a local slash command; pass - to read one command from stdin")
+    slash.add_argument("line", help="quoted slash command or -")
     e = sub.add_parser("enable", help="switch the Kernel on for this project")
     e.add_argument(
         "--instructions", action="store_true", help="also add a managed block to AGENTS.md/CLAUDE.md/GEMINI.md"
@@ -910,11 +943,14 @@ def main(argv=None) -> int:
     cn.add_argument("task_id")
     cn.set_defaults(fn=cmd_cancel)
     mcl = sub.add_parser("mcp-client", help="use tools of MCP servers configured in [mcp_servers]")
-    mcl.add_argument("action", choices=["servers", "tools", "call"])
+    mcl.add_argument(
+        "action", choices=["servers", "tools", "call", "health", "register", "enable", "disable", "rollback"]
+    )
     mcl.add_argument("server", nargs="?")
     mcl.add_argument("tool", nargs="?")
-    mcl.add_argument("--args", help="call: tool arguments as a JSON object")
-    mcl.add_argument("--yes", action="store_true", help="call: approve a tool that is not marked read-only")
+    mcl.add_argument("--args", help="tool arguments or registration settings as a JSON object")
+    mcl.add_argument("--yes", action="store_true", help="approve a registration change or a potentially mutating call")
+    mcl.add_argument("--oauth", action="store_true", help="open browser consent for a configured public OAuth client")
     mcl.add_argument("--json", action="store_true")
     mcl.set_defaults(fn=cmd_mcp_client)
     pm = sub.add_parser("permissions", help="show the [permissions] rules and which providers can honour them")
@@ -1066,6 +1102,23 @@ def main(argv=None) -> int:
     from .cli_m4 import register as register_m4
 
     register_m4(sub)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Keep project arguments in argparse's normal position and preserve already-tokenized CLI arguments.
+    pos = 0
+    while pos < len(argv) and (argv[pos] in ("-C", "--project") or argv[pos].startswith("--project=")):
+        pos += 2 if argv[pos] in ("-C", "--project") else 1
+    try:
+        if pos < len(argv) and argv[pos].startswith("/"):
+            argv = argv[:pos] + _slash_args(argv[pos:])
+        elif pos < len(argv) and argv[pos] == "slash" and len(argv) == pos + 2 and argv[-1] != "--help":
+            import shlex
+
+            line = sys.stdin.read(32_769) if argv[-1] == "-" else argv[-1]
+            if len(line) > 32_768:
+                raise ValueError("slash command exceeds 32768 characters")
+            argv = argv[:pos] + _slash_args(shlex.split(line))
+    except ValueError as exc:
+        p.error(str(exc))
     args = p.parse_args(argv)
     if getattr(args, "cmd", None) == "providers":
         args.model_given = args.model is not None

@@ -242,10 +242,11 @@ class ChatController {
       const args = this.host.projectState() === "workspace" ? ["workspace", "status"] : ["status"];
       return this._runShown(args, "status");
     }
-    if (!rest) return this._add({ role: "error", text: `Usage: ${lib.SLASH[command]}` });
-    if (command === "/plan") return this.plan(rest);
-    if (command === "/task") return this.task(rest, test);
-    return this.ask(rest, provider);
+    if (command === "/plan" || command === "/task") {
+      if (!rest) return this._add({ role: "error", text: `Usage: ${lib.SLASH[command]}` });
+      return command === "/plan" ? this.plan(rest) : this.task(rest, test);
+    }
+    return this._runShown(["slash", "-"], command, undefined, false, `${command} ${rest}`);
   }
 
   _begin(label, stoppable = true) {
@@ -262,12 +263,9 @@ class ChatController {
   async ask(text, provider, picks = {}) {
     this._add({ role: "user", text });
     const s = this.session();
-    // "auto" keeps talking to the provider that answered last when it has a session to continue.
-    // A stateless answer (no session id) leaves the choice to the Kernel's Auto classifier again.
-    const sticky = provider === "auto" && s.lastProvider && s.providerSessions[s.lastProvider];
-    const chosen = sticky ? s.lastProvider : provider;
+    const chosen = provider;
     const args = ["chat", "-", "--provider", chosen, "--session", s.id, "--stream"];
-    if (s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
+    if (chosen !== "auto" && s.providerSessions[chosen]) args.push("--resume", s.providerSessions[chosen]);
     // The model and effort pickers only apply to a provider the user named (Auto lets the router choose).
     if (provider !== "auto" && picks.model) args.push("--model", picks.model);
     if (provider !== "auto" && picks.effort) args.push("--effort", picks.effort);
@@ -519,10 +517,10 @@ class ChatController {
     return this._runShown(args, multi ? "workspace run" : "task", taskId, autoApply);
   }
 
-  async _runShown(args, label, taskId, autoApply = false) {
+  async _runShown(args, label, taskId, autoApply = false, input) {
     this._begin(label);
     try {
-      await this._runTaskOutput(args, label, taskId, autoApply);
+      await this._runTaskOutput(args, label, taskId, autoApply, input);
     } catch (err) {
       this._add({ role: "error", text: err.message || String(err) });
     } finally {
@@ -532,9 +530,10 @@ class ChatController {
     await this.refreshUsage();
   }
 
-  async _runTaskOutput(args, label, taskId, autoApply) {
+  async _runTaskOutput(args, label, taskId, autoApply, input) {
     const live = this._add({ role: "log", text: "" });
     this.current = this.host.run(args, {
+      input,
       onData: (chunk) => {
         live.text += chunk;
         this.host.post({ type: "update", ts: live.ts, text: live.text });

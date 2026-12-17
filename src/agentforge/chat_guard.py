@@ -19,6 +19,7 @@ State lives in `<state_dir>/chat/<session>.json`, written atomically (temp file 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -54,10 +55,13 @@ class ChatState:
     rapid_resets: int = 0
     recent_prompts: list = field(default_factory=list)
     last_answer: str = ""
+    continuation: str | None = None
+    sensitivity: str = "code"
 
 
 def _slug(session: str) -> str:
-    return re.sub(r"[^a-z0-9-]", "-", (session or "default").lower())[:40].strip("-") or "default"
+    clean = re.sub(r"[^a-z0-9-]", "-", (session or "default").lower()).strip("-") or "default"
+    return clean if len(clean) <= 40 else clean[:27] + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]
 
 
 class ChatGuard:
@@ -133,9 +137,16 @@ class ChatGuard:
         text = "\n".join(lines)[: self.policy.handoff_chars]
         return text + "\nRe-read files only when the new question needs them.)\n\n"
 
+    def latest_turn(self) -> str:
+        """Transfer just one turn when a compatible native session cannot be continued."""
+        s = self.state
+        if not s.recent_prompts:
+            return ""
+        return f"Previous question: {s.recent_prompts[-1]}\nPrevious answer: {s.last_answer[:750]}"
+
     # --- after the call ---
 
-    def record(self, prompt: str, res) -> dict:
+    def record(self, prompt: str, res, *, continuation: str | None = None, sensitivity: str = "code") -> dict:
         s = self.state
         if res.ok:
             s.turns += 1
@@ -144,6 +155,7 @@ class ChatGuard:
             s.native_compactions += getattr(res, "compactions", None) or 0
             s.recent_prompts = (s.recent_prompts + [" ".join(prompt.split())[:300]])[-5:]
             s.last_answer = (res.text or "")[:1500]
+            s.continuation, s.sensitivity = continuation, sensitivity
             if s.turns > self.policy.refill_turns:
                 s.rapid_resets = 0  # the fresh session held; earlier resets no longer count as a loop
             self.save()

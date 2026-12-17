@@ -38,6 +38,7 @@ def pick(
     requires: tuple = (),
     history: dict | None = None,
     explain: list | None = None,
+    selection: dict | None = None,
 ) -> str:
     """The provider for `role`. `explain`, when given, receives the routing explanation lines.
 
@@ -55,12 +56,21 @@ def pick(
         if explain is not None:
             explain.append(f"legacy router chose {name}")
         return name
+    from .registry import Registry, RegistryError
     from .routing_policy import route
+
+    registry = None
+    if selection is not None:
+        try:
+            registry = Registry.load(config.state_dir)
+        except RegistryError as exc:
+            raise NoProvider(str(exc)) from exc
 
     objective = getattr(spec, "objective", "") or ""
     common = dict(
         role=role,
-        mode="manual",  # effort stays the provider's configured default, as before
+        mode=config.table("routing_policy").get("task_mode", "auto") if selection is not None else "manual",
+        registry=registry,
         allow_paid=bool(getattr(spec, "allow_paid", False)),
         from_repository=True,
         need_edit=need_edit,
@@ -70,10 +80,13 @@ def pick(
     explicit = getattr(spec, "reviewer", None) if role == "review" else getattr(spec, "provider", None)
     tried: list[str] = []
     if explicit and explicit not in exclude:
+        # An explicit choice still follows the existing eligibility and fallback rules.
         d = route(objective, config, adapters, provider=explicit, **common)
         if not d.refused:
             if explain is not None:
                 explain.extend(d.explanation)
+            if selection is not None:
+                selection.update(model=d.model, effort=d.effort, mode=d.mode)
             return d.provider
         tried.append(d.refused)
     d = route(objective, config, adapters, history=history, **common)
@@ -81,6 +94,8 @@ def pick(
         explain.extend(d.explanation)
     if d.refused:
         raise NoProvider("; ".join([*tried, d.refused]))
+    if selection is not None:
+        selection.update(model=d.model, effort=d.effort, mode=d.mode)
     return d.provider
 
 

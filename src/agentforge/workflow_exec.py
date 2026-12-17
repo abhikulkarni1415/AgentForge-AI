@@ -150,12 +150,25 @@ class AgentExecutor:
         review = agent.id == "reviewer" or "review" in agent.capabilities
         role = "review" if review else ("plan" if self.config.routing.get("plan") else "coding")
         authors = tuple(a["provider"] for a in authored if a.get("provider"))
+        denied = tuple(
+            n for n, ad in self.adapters.items() if not ad.enforces_read_only or not agent.may_use_provider(n)
+        )
+        selected, explanation = {}, []
         try:
-            provider = router.pick(role, self.record, self.adapters, self.config, exclude=authors if review else ())
+            provider = router.pick(
+                role,
+                self.record,
+                self.adapters,
+                self.config,
+                exclude=(*denied, *(authors if review else ())),
+                selection=selected,
+                explain=explanation,
+            )
         except router.NoProvider as exc:
             return {"ok": False, "agent": agent.id, "error": str(exc)}
-        if not agent.may_use_provider(provider):
-            return {"ok": False, "agent": agent.id, "error": f"{agent.id} may not use provider {provider}"}
+        model = selected.get("model") or self.config.providers[provider].extra.get("model")
+        if not agent.may_use_provider(provider, model):
+            return {"ok": False, "agent": agent.id, "error": f"{agent.id} may not use {provider}/{model}"}
         prompt = self._brief(step, ctx, agent, request)
         if review:
             if not authored:
@@ -189,7 +202,8 @@ class AgentExecutor:
             read_only=True,
             max_turns=pc.max_turns,
             timeout_s=min(int(step.timeout_s), 60 * pc.timeout_minutes),
-            model=pc.extra.get("model"),
+            model=model,
+            effort=selected.get("effort"),
             tools="" if review else None,
         )
         try:
@@ -198,6 +212,16 @@ class AgentExecutor:
             return {"ok": False, "agent": agent.id, "error": str(exc)}
         attempt = 1 + len(self.ledger.steps(self.record.id))
         sid = self.ledger.start_step(self.record.id, f"wf:{step.id}", attempt, provider)
+        self.ledger.event(
+            self.record.id,
+            "route.decision",
+            provider=provider,
+            agent=agent.id,
+            skill=step.skill,
+            tools=req.tools,
+            explanation=explanation,
+            **selected,
+        )
         res = self.adapters[provider].run(req)
         self.ledger.record_usage(
             self.record.id,
@@ -258,4 +282,16 @@ def kernel_tools(config, ledger) -> dict:
         d = rep.to_dict()
         return {"ok": True, "report": d, "text": rep.to_markdown()[:4000]}
 
-    return {"gates": gates, "impact": impact}
+    def mcp_call(step, ctx):
+        from .mcp_client import MCPError, call_tool
+
+        server, tool = step.params.get("server"), step.params.get("tool")
+        arguments = step.params.get("arguments", {})
+        if not isinstance(server, str) or not isinstance(tool, str) or not isinstance(arguments, dict):
+            return {"ok": False, "error": "mcp.call requires server, tool and optional arguments in step params"}
+        try:
+            return call_tool(config, server, tool, arguments)
+        except MCPError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    return {"gates": gates, "impact": impact, "mcp.call": mcp_call}

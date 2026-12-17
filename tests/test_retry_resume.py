@@ -111,6 +111,18 @@ def test_provider_without_resume_starts_fresh(repo):
     assert spec().objective in author.calls[1].prompt
 
 
+def test_reopened_task_only_reuses_session_with_matching_context(repo):
+    cfg, led = make_config(repo)
+    author = FakeAdapter(script=[FakeStep(writes=FIX), FakeStep(writes=FIX), FakeStep(writes=FIX)])
+    assert runner(cfg, led, author).run(spec()).status == "awaiting_approval"
+    assert runner(cfg, led, author).revise("fix-add", "Review again").status == "awaiting_approval"
+    cfg.providers["author"].extra["model"] = "new-model"
+    assert runner(cfg, led, author).revise("fix-add", "Review again under the new model").status == "awaiting_approval"
+    assert [c.resume_session for c in author.calls] == [None, "fake-1", None]
+    assert author.calls[-1].model == "new-model"
+    assert spec().objective in author.calls[-1].prompt
+
+
 def test_failed_resume_falls_back_to_fresh_in_same_attempt(repo):
     cfg, led = make_config(repo)
     author = FakeAdapter(

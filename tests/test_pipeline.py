@@ -88,7 +88,7 @@ def test_task_context_and_outcome_memory(repo):
     class Out:
         status = "awaiting_approval"
 
-    assert pipe.record_task_outcome(spec, Out()) is not None
+    assert pipe.record_task_outcome(spec, Out()) is None
     cfg_off, led_off = make_config(repo)
     assert Pipeline(cfg_off, build_adapters(cfg_off), led_off, repo).task_context(spec, "author") == ""
 

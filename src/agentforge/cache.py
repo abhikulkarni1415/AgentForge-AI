@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from .context import estimate_tokens
-from .index import INDEX_VERSION, blob_hash
+from .index import INDEX_VERSION, dependency_hash
 
 KINDS = ("analysis", "retrieval", "summary", "review_notes", "plan_draft")
 FORBIDDEN = ("edit", "commit", "push", "merge", "deploy", "payment", "delete", "publish", "run")
@@ -52,11 +52,7 @@ class AnalysisCache:
         self.db.executescript(SCHEMA)
 
     def _deps(self, paths) -> dict:
-        out = {}
-        for rel in sorted(set(paths)):
-            p = self.root / rel
-            out[rel] = blob_hash(p.read_bytes()) if p.is_file() else None
-        return out
+        return {rel: dependency_hash(self.root, rel) for rel in sorted(set(paths))}
 
     def key(self, kind: str, intent: str, deps: dict, **material) -> str:
         if kind not in KINDS:
@@ -73,15 +69,15 @@ class AnalysisCache:
         }
         return hashlib.sha256(_canon(body).encode("utf-8")).hexdigest()
 
-    def get(self, kind: str, intent: str, paths, **material):
+    def get(self, kind: str, intent: str, paths, *, snapshot=None, **material):
         t0 = time.monotonic()
-        deps = self._deps(paths)
+        deps = self._deps(paths) if snapshot is None else snapshot
         k = self.key(kind, intent, deps, **material)
         row = self.db.execute("SELECT * FROM analysis_cache WHERE key=?", (k,)).fetchone()
         value, outcome = None, "misses"
         if row is not None:
             expired = row["expires_at"] is not None and row["expires_at"] < time.time()
-            if expired or json.loads(row["deps"]) != self._deps(json.loads(row["deps"]).keys()):
+            if expired:
                 self.db.execute("DELETE FROM analysis_cache WHERE key=?", (k,))
                 outcome = "invalidations"
             else:
@@ -92,8 +88,12 @@ class AnalysisCache:
         self._stat(kind, outcome, saved, time.monotonic() - t0)
         return value
 
-    def put(self, kind: str, intent: str, paths, value, ttl_s: float | None = None, **material) -> str:
+    def put(
+        self, kind: str, intent: str, paths, value, ttl_s: float | None = None, *, snapshot=None, **material
+    ) -> str | None:
         deps = self._deps(paths)
+        if snapshot is not None and snapshot != deps:
+            return None
         k = self.key(kind, intent, deps, **material)
         self.db.execute(
             "INSERT OR REPLACE INTO analysis_cache(key,project,kind,deps,value,created,expires_at)"
@@ -104,10 +104,16 @@ class AnalysisCache:
 
     def invalidate_paths(self, changed: list[str]) -> int:
         """Drop entries depending on any of these paths (for example after a commit or a branch switch)."""
+        if not changed:
+            return 0
+        touched = set(changed)
         n = 0
-        for row in self.db.execute("SELECT key, deps FROM analysis_cache WHERE project=?", (self.project,)).fetchall():
-            if set(json.loads(row["deps"])) & set(changed):
+        for row in self.db.execute(
+            "SELECT key, kind, deps FROM analysis_cache WHERE project=?", (self.project,)
+        ).fetchall():
+            if touched.intersection(json.loads(row["deps"])):
                 self.db.execute("DELETE FROM analysis_cache WHERE key=?", (row["key"],))
+                self._stat(row["kind"], "invalidations", 0, 0)
                 n += 1
         return n
 

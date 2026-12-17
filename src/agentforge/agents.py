@@ -209,6 +209,12 @@ class AgentRegistry:
                 break
         return out
 
+    def for_request(self, provider: str, model: str | None, capabilities: list[str]) -> AgentDefinition | None:
+        """Pick an active role which permits the destination of this request."""
+        eligible = AgentRegistry([a for a in self.active() if a.may_use_provider(provider, model)])
+        choices = eligible.select(capabilities, limit=1) or eligible.select(["research", "summarize"], limit=1)
+        return choices[0] if choices else None
+
     def check_data(self, aid: str, provider_class: str, level: str, config=None) -> tuple[bool, str]:
         """The data-sharing rule (2A.3) applies to every agent: an agent never widens it."""
         policy = project_policy(config) if config is not None else {}

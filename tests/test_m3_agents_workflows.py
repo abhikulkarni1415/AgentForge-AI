@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from threading import Barrier, get_ident
 
 import pytest
 
@@ -126,18 +127,21 @@ def test_collaboration_refusals_limits_and_loops(tmp_path):
 
 def test_collaboration_parallel_only_when_enabled(tmp_path):
     reg = AgentRegistry.load(tmp_path)
+    barrier = Barrier(3, timeout=5)
+    threads = set()
 
-    def slow(task, agent, inputs):
-        time.sleep(0.2)
+    def parallel(task, agent, inputs):
+        barrier.wait()
+        return TaskResult(True, task.id)
+
+    def serial(task, agent, inputs):
+        threads.add(get_ident())
         return TaskResult(True, task.id)
 
     tasks = [CollabTask(str(i), "research", f"t{i}") for i in range(3)]
-    t0 = time.monotonic()
-    Collaboration(reg, slow, Limits(parallel=True)).run(tasks)
-    assert time.monotonic() - t0 < 0.5
-    t0 = time.monotonic()
-    Collaboration(reg, slow).run(tasks)
-    assert time.monotonic() - t0 >= 0.6
+    assert Collaboration(reg, parallel, Limits(parallel=True)).run(tasks).status == "done"
+    assert Collaboration(reg, serial).run(tasks).status == "done"
+    assert threads == {get_ident()}
 
 
 def test_skill_engine_select_compose_inputs_and_lifecycle(tmp_path):

@@ -44,7 +44,7 @@ const CHAT_OK = (provider, sid) => ({
 });
 const USAGE = { code: 0, out: JSON.stringify({ providers: [], total: {} }) };
 
-test("ask sends the prompt on stdin and continues the provider session", async () => {
+test("ask sends prompts on stdin and leaves Auto routing and continuity to the kernel", async () => {
   const host = fakeHost({ replies: [CHAT_OK("claude", "abc"), USAGE, CHAT_OK("claude", "abc"), USAGE] });
   const c = new ChatController(host);
   await c.send("hello there", "auto", "ask");
@@ -52,8 +52,9 @@ test("ask sends the prompt on stdin and continues the provider session", async (
   assert.strictEqual(host.calls[0].input, "hello there");
   await c.send("and more", "auto", "ask");
   const second = host.calls[2].args;
-  assert.strictEqual(second[second.indexOf("--provider") + 1], "claude");
-  assert.strictEqual(second[second.indexOf("--resume") + 1], "abc");
+  assert.strictEqual(second[second.indexOf("--provider") + 1], "auto");
+  assert.ok(!second.includes("--resume"));
+  assert.strictEqual(second[second.indexOf("--session") + 1], host.calls[0].args[5]);
   const s = c.session();
   assert.strictEqual(s.title, "hello there");
   assert.deepStrictEqual(s.messages.map((m) => m.role), ["user", "assistant", "user", "assistant"]);
@@ -155,6 +156,12 @@ test("slash commands", async () => {
   assert.match(c.session().messages[0].text, /\/plan/);
   await c.send("/plan add otp", "auto", "ask"); // not a workspace
   assert.match(c.session().messages.at(-1).text, /workspace/);
+  await c.send('/memory recall "project decisions"', "auto", "ask");
+  assert.deepStrictEqual(host.calls.at(-2), {
+    args: ["slash", "-"],
+    input: '/memory recall "project decisions"',
+  });
+  assert.ok(!host.calls.some(({ args }) => args.includes("chat")));
   const first = c.session().id;
   await c.send("/clear", "auto", "ask");
   assert.notStrictEqual(c.session().id, first);

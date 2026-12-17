@@ -38,7 +38,9 @@ def features3(config, explicit: bool = False) -> dict:
     return {"enabled": on, **{s: on and bool(t.get(s, True)) for s in M3_STAGES}}
 
 
-def graph_evidence(config, root: Path, request: str, max_chars: int | None = None) -> tuple[str, dict]:
+def graph_evidence(
+    config, root: Path, request: str, max_chars: int | None = None, *, index=None, indexed=None
+) -> tuple[str, dict]:
     """Graph evidence for the M2 `ask` pipeline: incremental update, then bounded GraphRAG (no lexical duplicate)."""
     from .graph import KnowledgeGraph
     from .graph_extract import Extractor, namespace_for
@@ -47,22 +49,29 @@ def graph_evidence(config, root: Path, request: str, max_chars: int | None = Non
 
     t = config.table("m3")
     max_chars = max_chars or int(t.get("graph_chars", 2500))
-    g, ix = KnowledgeGraph.for_config(config), Index.for_config(config)
+    g, ix = KnowledgeGraph.for_config(config), index or Index.for_config(config)
     try:
         ns = namespace_for(config, root)
-        ix.update(root)
-        Extractor(g, ix, root, ns, commits=int(t.get("graph_commits", 30))).update()
+        indexed = indexed if indexed is not None else ix.update(root)
+        updated = Extractor(g, ix, root, ns, commits=int(t.get("graph_commits", 30))).update(head=indexed["head"])
+        info = {"update": updated}
         res = HybridRetriever(g, [ns], config=config).retrieve(request, lexical=0)
         graph_items = [e for e in res.evidence if e.kind == "graph"]
         if res.fallback or not graph_items:
-            return "", {"fallback": True, "unresolved": res.unresolved}
+            return "", info | {"fallback": True, "unresolved": res.unresolved}
         res.evidence = graph_items
-        return res.render(max_chars), {"items": len(graph_items), "intent": res.plan.intent, "stale": res.stale}
+        return res.render(max_chars), info | {
+            "items": len(graph_items),
+            "intent": res.plan.intent,
+            "stale": res.stale,
+            "paths": sorted({e.path for e in graph_items if e.path}),
+        }
     except Exception as exc:  # noqa: BLE001 - the graph is optional: any failure falls back to M2 retrieval
         return "", {"fallback": True, "error": type(exc).__name__}
     finally:
         g.close()
-        ix.close()
+        if index is None:
+            ix.close()
 
 
 def plan_request(config, ledger, request: str, root: Path | None = None) -> dict:
@@ -75,7 +84,6 @@ def plan_request(config, ledger, request: str, root: Path | None = None) -> dict
     from .memory import Memory
     from .routing_policy import signals
     from .sensitivity import classify, project_policy
-    from .skill_engine import SkillEngine
 
     root = Path(root or config.root).resolve()
     f = features3(config, explicit=True)
@@ -103,9 +111,11 @@ def plan_request(config, ledger, request: str, root: Path | None = None) -> dict
         g = KnowledgeGraph.for_config(config) if f["graph"] else None
         worktrees = dict(config.repos) or {root.name: root}
         for name, wt in worktrees.items():
-            ix.update(Path(wt))
+            indexed = ix.update(Path(wt))
             if g is not None:
-                Extractor(g, ix, Path(wt), namespace_for(config, Path(wt), name if config.repos else None)).update()
+                Extractor(g, ix, Path(wt), namespace_for(config, Path(wt), name if config.repos else None)).update(
+                    head=indexed["head"]
+                )
         mem = Memory(ledger, root) if ledger is not None else None
         r = HybridRetriever(g, namespaces, index=ix, worktree=root, memory=mem, config=config)
         res = r.retrieve(request)
@@ -124,24 +134,27 @@ def plan_request(config, ledger, request: str, root: Path | None = None) -> dict
             g.close()
         if ix is not None:
             ix.close()
-    skill = wf = None
+    from .plugins import active_plugins, project_skills
+
+    plugins = active_plugins(config) if f["skills"] or f["agents"] else []
+    skill = wf = chosen_skill = None
     if f["skills"]:
-        chosen = SkillEngine(config.state_dir).select(request)
-        skill = chosen[0].name if chosen else None
+        chosen = project_skills(config, plugins).select(request)
+        chosen_skill = chosen[0] if chosen else None
+        skill = chosen_skill.name if chosen_skill else None
         out["skill"] = skill
         out["steps"].append("select-skill")
     if f["workflows"]:
         wf = SKILL_WORKFLOW.get(skill) if skill else None
+        if wf is None and skill:
+            wf = next((w.name for p in plugins for w in p.workflows if any(s.skill == skill for s in w.steps)), None)
         if wf is None and CHANGE.search(request):
             wf = "feature"
         out["workflow"] = wf
     if f["agents"]:
-        caps = (
-            SkillEngine(config.state_dir).skills[skill].capabilities
-            if skill
-            else (["coding"] if code else ["research"])
-        )
-        out["agents"] = [a.id for a in AgentRegistry.load(config.state_dir).select(caps)]
+        caps = chosen_skill.capabilities if chosen_skill else (["coding"] if code else ["research"])
+        agents = AgentRegistry.load(config.state_dir, extra=[a for p in plugins for a in p.agents])
+        out["agents"] = [a.id for a in agents.select(caps)]
         out["steps"].append("select-agents")
     out["steps"].append("bound-context")
     writes = bool(CHANGE.search(request))

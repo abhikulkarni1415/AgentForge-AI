@@ -431,13 +431,18 @@ def cmd_eval(args) -> int:
         _print_json(offline_eval(root, tasks, cfg.state_dir, led, exclude=excl))
         return 0
     adapters = build_adapters(cfg)
-    res = live_eval(
-        lambda ov: Pipeline(cfg, adapters, led, root, overrides=ov),
-        tasks,
-        args.arm,
-        args.max_calls,
-        provider=args.provider,
-    )
+    try:
+        res = live_eval(
+            lambda ov: Pipeline(cfg, adapters, led, root, overrides=ov),
+            tasks,
+            args.arm,
+            args.max_calls,
+            provider=args.provider,
+            model=args.model,
+            mode=args.mode,
+        )
+    except ValueError as exc:
+        sys.exit(f"error: {exc}")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"live-{args.arm}-{_time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(res, indent=2), encoding="utf-8")
@@ -525,10 +530,12 @@ def register(sub) -> None:
     a.set_defaults(fn=cmd_ask)
     rt = sub.add_parser("runtime", help="which Nexora runtime is running (version, commit, M2 stages)")
     rt.set_defaults(fn=cmd_runtime)
-    ev = sub.add_parser("eval", help="M2 evaluation: offline context reduction, live arms B-G, report")
+    ev = sub.add_parser("eval", help="offline context measurement and live direct-provider comparisons")
     ev.add_argument("action", choices=["offline", "live", "report"])
     ev.add_argument("tasks", nargs="?", help="TOML file with [[task]] entries")
-    ev.add_argument("--arm", default="G", choices=["B", "C", "D", "E", "F", "G"])
+    ev.add_argument("--arm", default="G", choices=list("ABCDEFG"))
     ev.add_argument("--max-calls", type=int, default=10)
-    ev.add_argument("--provider", help="live: pin one provider for a same-model comparison")
+    ev.add_argument("--provider", help="live: pin one provider (required for arm A)")
+    ev.add_argument("--model", help="live: pin a model for a controlled comparison")
+    ev.add_argument("--mode", choices=["auto", "manual"], default="auto", help="live: manual holds reasoning fixed")
     ev.set_defaults(fn=cmd_eval)

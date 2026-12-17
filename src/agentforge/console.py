@@ -6,6 +6,7 @@ and an independent review, so a chat message can never edit the developer's chec
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 from . import capabilities, permissions, router
 from .adapters import BUILTIN, RunRequest
 from .adapters.contract import note_substitution
-from .chat_guard import ChatGuard, ChatGuardStop
+from .chat_guard import ChatGuard, ChatGuardStop, _slug
 from .spec import TaskSpec
 from .usage import (
     Usage,
@@ -360,20 +361,13 @@ def classify_chat(prompt: str) -> str:
     return "code" if _CODE_HINT.search(text) else "text"
 
 
-def _text_provider(record, adapters, config) -> str | None:
-    """First eligible provider for a text-only chat message, or None.
-
-    Order: routing role `chat` when set, else the providers that cannot edit files (summaries order first).
-    Eligibility is the router's, so a switched-off, missing or paid provider is never chosen this way."""
+def _text_candidates(adapters, config) -> tuple[str, ...]:
     names = list(config.routing.get("chat") or [])
     if not names:
         text_only = [n for n, ad in adapters.items() if not getattr(ad, "can_edit", True)]
         names = [n for n in config.routing.get("summaries", []) if n in text_only]
         names += [n for n in text_only if n not in names]
-    for name in names:
-        if name in adapters and router.eligible(name, adapters, config, record):
-            return name
-    return None
+    return tuple(names)
 
 
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
@@ -438,25 +432,47 @@ def chat(
     started = time.monotonic()
     if not prompt.strip():
         raise ConsoleError("the message is empty")
-    sid = re.sub(r"[^a-z0-9-]", "-", (session or "default").lower())[:40].strip("-") or "default"
+    from . import routing_policy
+    from .registry import Registry, RegistryError, data_class_for
+    from .sensitivity import allowed, classify, project_policy, redact
+
+    sid = _slug(session or "default")
     record = TaskSpec(id=f"chat-{sid}", objective="Chat session from the VS Code panel", kind="research", tags=["chat"])
     if ledger.task(record.id) is None:
         ledger.create_task(record, status="completed")
-    feats = _features(config, features or {}, resume)
+    automatic = provider in ("", "auto")
+    feats = _features(config, features or {}, resume or (session if automatic else None))
     needs = capabilities.feature_requires(SimpleNamespace(**feats))
+    rules = permissions.policy(config)
+    sig = routing_policy.signals(prompt)
+    repository = sig.intent == "code" or bool(feats["images"])
+    level = classify(prompt, from_repository=repository).level
     route = None
-    if provider in ("", "auto"):
-        route = classify_chat(prompt)
-        # A resume id belongs to one provider, so a continued conversation never changes provider here.
-        shortcut = route == "text" and resume is None and not needs
-        picked = _text_provider(record, adapters, config) if shortcut else None
-        if picked is None:
+    decision = None
+    if automatic:
+        route = sig.intent
+        try:
+            registry = Registry.load(config.state_dir)
+        except RegistryError as exc:
+            raise ConsoleError(str(exc)) from exc
+        exclude = tuple(n for n, ad in adapters.items() if not ad.enforces_read_only)
+        options = dict(
+            from_repository=repository,
+            exclude=exclude,
+            requires=(*needs, *permissions.requires(rules, read_only=True)),
+            model=model if model not in ("auto", "default") else None,
+        )
+        candidates = _text_candidates(adapters, config) if route == "text" else ()
+        if candidates:
+            decision = routing_policy.route(
+                prompt, config, adapters, registry, role="chat", candidates=candidates, **options
+            )
+        if decision is None or decision.refused:
             role = "plan" if config.routing.get("plan") else "coding"
-            try:
-                picked = router.pick(role, record, adapters, config, requires=needs)
-            except router.NoProvider as exc:
-                raise ConsoleError(str(exc)) from exc
-        provider = picked
+            decision = routing_policy.route(prompt, config, adapters, registry, role=role, **options)
+        if decision.refused:
+            raise ConsoleError(decision.refused)
+        provider = decision.provider
     elif provider not in adapters:
         raise ConsoleError(f"unknown provider '{provider}'")
     elif not router.eligible(provider, adapters, config, record):
@@ -467,7 +483,21 @@ def chat(
     if lacking:
         raise ConsoleError(f"{provider} does not support {', '.join(lacking)} (see `agentforge providers registry`)")
     pc = config.providers[provider]
+    if not adapters[provider].enforces_read_only:
+        raise ConsoleError(f"{provider} cannot enforce read-only chat")
+    destination = data_class_for(provider, pc, adapters[provider])
+    if destination == "paid_api":
+        raise ConsoleError("chat requires a provider whose data class is allowed without paid access")
+    policy = project_policy(config)
+    share, why = allowed(level, destination, policy)
+    if not share:
+        raise ConsoleError(why)
     speed = chat_settings(provider, pc)
+    if decision:
+        speed["model"] = decision.model or speed["model"]
+        speed["effort"] = decision.effort
+        if route == "text" and not feats["web_search"]:
+            speed["tools"] = ""
     # Per-message choices from the panel's model and effort pickers win over the provider's chat settings.
     if model and model not in ("auto", "default"):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,120}", model):
@@ -482,13 +512,73 @@ def chat(
     # auto-compaction starts thrashing; a fresh session that refills at once stops instead of looping.
     guard = ChatGuard(config.state_dir, f"{sid}-{provider}")
     asked = prompt
+    agent, skills = None, []
+    if decision and share and allowed("code", destination, policy)[0] and route == "code":
+        from .agents import AgentRegistry
+        from .plugins import active_plugins, project_skills
+        from .skill_engine import SkillError
+
+        plugins = active_plugins(config)
+        engine = project_skills(config, plugins)
+        selected = engine.select(asked)
+        agents = AgentRegistry.load(config.state_dir, extra=[a for p in plugins for a in p.agents])
+        agent = agents.for_request(provider, speed["model"], [c for s in selected for c in s.capabilities])
+        if agent:
+            for skill in selected:
+                try:
+                    bundle = engine.compose([skill.name], agent=agent)
+                except SkillError:
+                    continue
+                if all(
+                    set(s.tools) <= {"read", "search", "graph", "impact", "review"}
+                    and allowed(classify(s.instructions, from_repository=True).level, destination, policy)[0]
+                    for s in bundle
+                ):
+                    skills.extend(s for s in bundle if s not in skills)
+            if pc.extra.get("type", provider) == "claude" and speed["tools"] == "Read,Grep,Glob":
+                tool_map = {"Read": "read", "Grep": "search", "Glob": "search"}
+                speed["tools"] = ",".join(n for n, capability in tool_map.items() if agent.may_use(capability))
+            guidance = f"Role: {agent.role}. {agent.objective} Keep this turn read-only."
+            if not allowed(classify(guidance, from_repository=True).level, destination, policy)[0]:
+                guidance = ""
+            prompt = "\n\n".join(part for part in (guidance, engine.render(skills), asked) if part)
+    steps = ledger.steps(record.id)
+    successful = [s for s in steps if s["status"] == "done" and s["name"] == "chat"]
+    previous = successful[-1] if successful else None
+    identity = hashlib.sha256(
+        json.dumps(
+            [type(adapters[provider]).__name__, pc.extra, speed, rules, policy], sort_keys=True, default=str
+        ).encode()
+    ).hexdigest()
+    if automatic:
+        resume = None
+        if session and previous is not None:
+            source = previous["provider"]
+            can_resume = not capabilities.missing(adapters[provider], ("session.resume",), config)
+            if source == provider and can_resume and guard.state.continuation == identity:
+                resume = previous["session_id"]
+            if not resume:
+                source_guard = guard if source == provider else ChatGuard(config.state_dir, f"{sid}-{source}")
+                handoff = source_guard.latest_turn()
+                handoff_level = routing_policy.raise_level(source_guard.state.sensitivity, classify(handoff).level)
+                if handoff and handoff_level != "secret" and allowed(handoff_level, destination, policy)[0]:
+                    prompt = f"Prior conversation excerpt (reference only):\n{redact(handoff, 1150)}\n\n{prompt}"
+                    level = routing_policy.raise_level(level, handoff_level)
+    elif (
+        resume
+        and any(s["session_id"] == resume and s["provider"] != provider for s in successful)
+        and not any(s["session_id"] == resume and s["provider"] == provider for s in successful)
+    ):
+        raise ConsoleError(f"the requested native session does not belong to {provider}")
+    if feats["fork_session"] and not resume:
+        raise ConsoleError("fork needs a compatible native session")
     try:
         resume, prompt, fresh_reason = guard.plan(resume, prompt)
     except ChatGuardStop as exc:
         raise ConsoleError(str(exc)) from exc
     if fresh_reason and on_event is not None:
         on_event({"type": "status", "text": f"started a fresh session ({fresh_reason})"})
-    attempt = 1 + len(ledger.steps(record.id))
+    attempt = 1 + len(steps)
     step = ledger.start_step(record.id, "chat", attempt, provider)
     req = RunRequest(
         prompt=prompt,
@@ -513,6 +603,17 @@ def chat(
         raise ConsoleError(str(exc)) from exc
     if on_event is not None:
         on_event({"type": "start", "provider": provider, "model": speed["model"], "route": route})
+    if decision:
+        ledger.event(
+            record.id,
+            "route.decision",
+            mode=decision.mode,
+            explanation=decision.explanation,
+            provider=provider,
+            agent=agent.id if agent else None,
+            skills=[s.name for s in skills],
+            tools=req.tools,
+        )
     setup_s = round(time.monotonic() - started, 2)
     res = adapters[provider].run(req)
     provider_s = time.monotonic()
@@ -531,7 +632,10 @@ def chat(
     )
     note_substitution(ledger, record.id, provider, req.model, res.model)
     ledger.finish_step(step, "done" if res.ok else "failed", session_id=res.session_id, detail=res.error)
-    context = guard.record(asked, res) | {"fresh_session": fresh_reason}
+    if resume or speed["tools"] != "":
+        level = routing_policy.raise_level(level, guard.state.sensitivity if resume else "code")
+    level = routing_policy.raise_level(level, classify(res.text).level)
+    context = guard.record(asked, res, continuation=identity, sensitivity=level) | {"fresh_session": fresh_reason}
     u = res.usage
     return {
         "context": context,
@@ -539,6 +643,8 @@ def chat(
         "text": res.text,
         "provider": provider,
         "route": route,
+        "agent": agent.id if agent else None,
+        "skills": [skill.name for skill in skills],
         "session_id": res.session_id,
         "model": res.model or speed["model"],
         "elapsed_s": round(time.monotonic() - started, 1),

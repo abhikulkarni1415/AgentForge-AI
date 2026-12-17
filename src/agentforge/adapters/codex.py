@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 
 from ..usage import Usage, from_openai_style
 from . import contract as _contract
@@ -121,7 +122,7 @@ class CodexAdapter(Adapter):
         return []
 
     def parse(self, stdout: str, stderr: str, returncode: int) -> RunResult:
-        usage, texts, session, error = Usage(), [], None, None
+        texts, session, error = [], None, None
         raw_turns: list[dict] = []
         for line in stdout.splitlines():
             line = line.strip()
@@ -135,9 +136,9 @@ class CodexAdapter(Adapter):
             if t == "thread.started":
                 session = ev.get("thread_id") or session
             elif t == "turn.completed":
-                u = ev.get("usage") or {}
+                u = ev.get("usage")
+                u = u if isinstance(u, dict) else {}
                 raw_turns.append(u)
-                usage = usage + from_openai_style(u)  # input_tokens includes cached_input_tokens
             elif t in ("turn.failed", "error"):
                 err = ev.get("error") or ev.get("message") or ev
                 error = (err.get("message") if isinstance(err, dict) else str(err))[:500]
@@ -145,7 +146,13 @@ class CodexAdapter(Adapter):
                 item = ev.get("item") or {}
                 if item.get("type") in ("agent_message", "assistant_message") and item.get("text"):
                     texts.append(item["text"])
-        ok = error is None and returncode == 0 and usage.measured
+        turns = [from_openai_style(turn) for turn in raw_turns]
+        usage = Usage()
+        for field in fields(usage):
+            values = [getattr(turn, field.name) for turn in turns]
+            if values and all(value is not None for value in values):
+                setattr(usage, field.name, sum(values))
+        ok = error is None and returncode == 0 and bool(raw_turns)
         if not ok and error is None:
             error = (stderr or "no turn.completed event").strip()[:500]
         return RunResult(
@@ -153,6 +160,7 @@ class CodexAdapter(Adapter):
             text="\n".join(texts),
             usage=usage,
             session_id=session,
+            num_turns=len(raw_turns) if raw_turns else None,
             error=error,
             raw=stdout,
             usage_raw={"turns": raw_turns} if raw_turns else None,

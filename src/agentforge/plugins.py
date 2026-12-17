@@ -18,8 +18,11 @@ collects documents through the `local-docs` connector, extracts claims, checks c
 
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass, field
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict, dataclass, field
 
 from . import __version__
 from .agents import AgentDefinition, AgentRegistry
@@ -52,6 +55,172 @@ class DomainPlugin:
     permissions: list[str] = field(default_factory=lambda: ["read"])
     resources: dict = field(default_factory=lambda: {"max_calls": 5, "max_minutes": 30})
     core_types: bool = False  # True only for the software plugin, which uses the core graph types
+
+
+def _registry(config):
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(config.state_dir / "plugins.sqlite3")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, version TEXT, enabled INTEGER, "
+        "previous_version TEXT, previous_enabled INTEGER)"
+    )
+    db.execute("CREATE TABLE IF NOT EXISTS manifests (id TEXT, version TEXT, body TEXT, PRIMARY KEY (id, version))")
+    return db
+
+
+def registrations(config):
+    if not (config.state_dir / "plugins.sqlite3").is_file():
+        return {}
+    with closing(_registry(config)) as db:
+        return {p: (v, bool(on)) for p, v, on in db.execute("SELECT id, version, enabled FROM plugins")}
+
+
+def active_plugins(config):
+    state = registrations(config)
+    return [p for p in BUILTIN if state.get(p.id, (p.version, True)) == (p.version, True)] + _external_plugins(
+        config, enabled_only=True
+    )
+
+
+def installed_plugins(config):
+    return [*BUILTIN, *_external_plugins(config)]
+
+
+def _external_plugins(config, *, enabled_only=False):
+    if not (config.state_dir / "plugins.sqlite3").is_file():
+        return []
+    with closing(_registry(config)) as db:
+        rows = db.execute(
+            "SELECT body FROM manifests JOIN plugins USING (id, version) WHERE enabled OR ? ORDER BY id",
+            (not enabled_only,),
+        )
+        return [_manifest(json.loads(body)) for (body,) in rows]
+
+
+def _manifest(data):
+    if not isinstance(data, dict) or set(data) - (DomainPlugin.__dataclass_fields__.keys() - {"core_types"}):
+        raise ValueError("expected a Nexora domain plugin manifest")
+    data = dict(data)
+    for key in ("id", "name", "version", "core"):
+        if not isinstance(data.get(key), str) or not data[key]:
+            raise ValueError(f"plugin manifest requires {key}")
+    data["agents"] = [AgentDefinition(**a) for a in data.get("agents", [])]
+    data["skills"] = [SkillManifest(**s) for s in data.get("skills", [])]
+    data["workflows"] = [Workflow.from_dict(w) for w in data.get("workflows", [])]
+    return DomainPlugin(**data)
+
+
+def read_manifest(path):
+    with path.open("rb") as stream:
+        raw = stream.read(256_001)
+    if len(raw) > 256_000:
+        raise ValueError("plugin manifest exceeds 256 KB")
+    try:
+        plugin = _manifest(json.loads(raw))
+        prefix = plugin.id + "-"
+        components = (
+            [a.id for a in plugin.agents],
+            [s.name for s in plugin.skills],
+            [w.name for w in plugin.workflows],
+        )
+        if (
+            plugin.id in {p.id for p in BUILTIN}
+            or any(
+                not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", name) or not name.startswith(prefix)
+                for ids in components
+                for name in ids
+            )
+            or any(len(set(ids)) != len(ids) for ids in components)
+        ):
+            raise ValueError("plugin identifiers must be namespaced and may not replace built-in plugins")
+        if set(plugin.permissions) != {"read"} or plugin.connectors or plugin.relation_types:
+            raise ValueError("external manifests support read permission, namespaced entities and no connectors")
+        if not isinstance(plugin.entity_types, list) or not all(isinstance(t, str) for t in plugin.entity_types):
+            raise ValueError("external entity types must be a list of names")
+        safe_tools = {"read", "search", "graph", "impact", "review"}
+        for agent in plugin.agents:
+            if agent.agt_id or agent.write or set(agent.allowed_tools) - safe_tools or agent.errors():
+                raise ValueError(f"{agent.id}: external agents must be valid local read-only roles")
+        for skill in plugin.skills:
+            if (
+                set(skill.tools) - safe_tools
+                or not 0 < skill.max_chars <= 4000
+                or not isinstance(skill.instructions, str)
+                or any(
+                    not isinstance(vals, list) or not all(isinstance(v, str) for v in vals)
+                    for vals in (skill.triggers, skill.paths, skill.capabilities, skill.tools, skill.depends)
+                )
+            ):
+                raise ValueError(f"{skill.name}: external skills must be bounded and read-only")
+        for workflow in plugin.workflows:
+            if workflow.domain != plugin.id or any(
+                step.writes
+                or (step.agent and not step.agent.startswith(prefix))
+                or (step.tool and step.tool != "impact")
+                or not 0 < step.timeout_s <= 1800
+                or not 0 <= step.retries <= 2
+                for step in workflow.steps
+            ):
+                raise ValueError(f"{workflow.name}: external workflows may only use plugin agents or the impact tool")
+        return plugin
+    except (TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise ValueError("invalid plugin manifest fields") from exc
+
+
+def project_skills(config, plugins=()):
+    manifests = list(BUILTIN_SKILLS) + [skill for plugin in plugins if not plugin.core_types for skill in plugin.skills]
+    return SkillEngine(config.state_dir, manifests)
+
+
+def health(config, plugin, hub):
+    errors = validate_plugin(plugin, config.state_dir, hub)
+    for name in plugin.connectors:
+        if name in hub.reg and (not hub.reg[name].enabled or not hub.health(name)["ok"]):
+            errors.append(f"{plugin.id}: connector {name} is unavailable")
+    return errors
+
+
+def configure(config, plugin, hub, action):
+    if plugin.core_types:
+        raise ValueError("the software plugin is part of the core")
+    if action in ("register", "install", "enable") and (errors := health(config, plugin, hub)):
+        raise ValueError("; ".join(errors))
+    with closing(_registry(config)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        external = plugin.id not in {p.id for p in BUILTIN}
+        if external and action in ("register", "install"):
+            manifest = asdict(plugin)
+            manifest.pop("core_types")
+            body = json.dumps(manifest, sort_keys=True)
+            stored = db.execute(
+                "SELECT body FROM manifests WHERE id=? AND version=?", (plugin.id, plugin.version)
+            ).fetchone()
+            if stored and stored[0] != body:
+                raise ValueError(f"{plugin.id}: changed manifest requires a new version")
+            db.execute("INSERT OR IGNORE INTO manifests VALUES(?,?,?)", (plugin.id, plugin.version, body))
+        row = db.execute(
+            "SELECT version, enabled, previous_version, previous_enabled FROM plugins WHERE id=?", (plugin.id,)
+        ).fetchone()
+        if action == "rollback":
+            if row is None:
+                raise ValueError(f"{plugin.id}: no registration change to roll back")
+            if row[2] is None:
+                db.execute("DELETE FROM plugins WHERE id=?", (plugin.id,))
+            elif not external and row[2] != plugin.version:
+                raise ValueError(f"{plugin.id}: previous version {row[2]} is unavailable in this build")
+            else:
+                db.execute("INSERT OR REPLACE INTO plugins VALUES(?,?,?,?,?)", (plugin.id, *row[2:], *row[:2]))
+        elif not external or action in ("register", "install") or (row and row[0] == plugin.version):
+            previous = row[:2] if row else (None, None)
+            enabled = action != "disable" and (not external or action != "register")
+            if row and row[:2] == (plugin.version, enabled):
+                return
+            db.execute(
+                "INSERT OR REPLACE INTO plugins VALUES(?,?,?,?,?)",
+                (plugin.id, plugin.version, enabled, *previous),
+            )
+        else:
+            raise ValueError(f"{plugin.id}: registration changed; retry")
 
 
 def compatible(spec: str, version: str) -> bool:

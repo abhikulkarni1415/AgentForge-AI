@@ -178,22 +178,44 @@ def make_plan(config, ledger, adapters, request: str) -> tuple[MultiSpec, Path]:
     if ledger.task(record.id) is None:
         ledger.create_task(record)
     role = "plan" if config.routing.get("plan") else "coding"
+    selected, explanation = {}, []
+    excluded = tuple(n for n, ad in adapters.items() if not ad.enforces_read_only)
     try:
-        provider = router.pick(role, record, adapters, config)
+        provider = router.pick(
+            role, record, adapters, config, exclude=excluded, selection=selected, explain=explanation
+        )
     except router.NoProvider as exc:
         ledger.update_task(record.id, status="paused")
         raise PlanError(str(exc)) from exc
     pc = config.providers[provider]
+    from .agents import AgentRegistry
+    from .plugins import active_plugins
+
+    plugins = active_plugins(config)
+    agents = AgentRegistry.load(config.state_dir, extra=[a for p in plugins for a in p.agents])
+    agent = agents.for_request(provider, selected.get("model"), ["planning", "architecture", "requirements"])
+    prompt = plan_prompt(request, config.repos)
+    if agent:
+        prompt = f"Role: {agent.role}. {agent.objective} Keep this plan read-only.\n\n{prompt}"
     sid = ledger.start_step(record.id, "plan", 1, provider)
     req = RunRequest(
-        prompt=plan_prompt(request, config.repos),
+        prompt=prompt,
         workdir=config.root,
         read_only=True,
         max_turns=plan_turns(pc),
         timeout_s=60 * pc.timeout_minutes,
-        model=pc.extra.get("model"),
+        model=selected.get("model") or pc.extra.get("model"),
+        effort=selected.get("effort"),
     )
     permissions.apply(req, permissions.policy(config))
+    ledger.event(
+        record.id,
+        "route.decision",
+        provider=provider,
+        explanation=explanation,
+        agent=agent.id if agent else None,
+        **selected,
+    )
     res = adapters[provider].run(req)
     ledger.record_usage(
         record.id,

@@ -37,7 +37,7 @@ from .graph import KnowledgeGraph
 from .index import Index, blob_hash
 from .workspace import GitError, git
 
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 
 _DOC_EXT = (".md", ".rst", ".txt", ".adoc")
 _CONFIG_EXT = (".toml", ".yaml", ".yml", ".json", ".ini", ".cfg", ".conf", ".properties")
@@ -155,7 +155,7 @@ class Extractor:
         self.project_ns = ns.split("/", 1)[0]
 
     # ---------------------------------------------------------------- entry point
-    def update(self, full: bool = False) -> dict:
+    def update(self, full: bool = False, *, head: str | None = None) -> dict:
         t0 = time.monotonic()
         g, ns = self.g, self.ns
         if full or g.meta(f"parser_version:{ns}") != str(PARSER_VERSION):
@@ -173,12 +173,25 @@ class Extractor:
         removed = sorted(set(known) - set(ok))
         stats = {"changed": len(changed), "removed": len(removed), "unchanged": len(ok) - len(changed), "stale": 0}
         touched = set(changed) | set(removed)
+        history_key = f"history_head:{ns}:{self.commits}"
+        refresh_history = full or head is None or g.meta(history_key) != head
+        if not touched and not refresh_history:
+            return stats | {
+                "relinked": 0,
+                "commits": 0,
+                "full": False,
+                "seconds": round(time.monotonic() - t0, 3),
+                "namespace": ns,
+            }
         g.db.execute("BEGIN")
         try:
             self._ensure_roots()
             dependents = self._dependents(touched)
             added = [p for p in changed if p not in known]
             names = self._provided_names(added, ok) | self._provided_names(removed, None)
+            for p in changed:
+                if p in known:
+                    names |= self._provided_names([p], ok) ^ self._provided_names([p], None)
             for p in removed + changed:
                 g.remove_source(ns, p)
                 g.set_file(ns, p, None)
@@ -193,7 +206,11 @@ class Extractor:
             for p in sorted(relink):
                 self._link(p)
             stats["relinked"] = len(relink)
-            stats["commits"] = self._git_commits()
+            stats["commits"] = self._git_commits() if refresh_history else 0
+            if stats["commits"] is None:
+                stats["commits"] = 0
+            elif refresh_history and head is not None:
+                g.set_meta(history_key, head)
             self._restore_commit_edges(changed)
             g.set_meta(f"parser_version:{ns}", PARSER_VERSION)
             g.set_meta(f"updated:{ns}", time.time())
@@ -228,9 +245,10 @@ class Extractor:
             else:
                 f = self.g.get(self.ns, "file", p)
                 if f is not None:
-                    out |= {
-                        self.g.node(e.dst).name for e in self.g.edges(f.id, "out", ["DEFINES"]) if self.g.node(e.dst)
-                    }
+                    for edge in self.g.edges(f.id, "out", ["DEFINES"]):
+                        node = self.g.node(edge.dst)
+                        if node and node.attrs.get("qualname") == node.name:
+                            out.add(node.name)
         return {n for n in out if n and n != "__init__"}
 
     def _mentioning(self, names) -> set[str]:
@@ -652,13 +670,13 @@ class Extractor:
         return out
 
     # ---------------------------------------------------------------- git
-    def _git_commits(self) -> int:
+    def _git_commits(self) -> int | None:
         if self.commits <= 0:
             return 0
         try:
             out = git(self.wt, "log", f"-n{int(self.commits)}", "--name-only", "--format=%x1e%H%x1f%an%x1f%at%x1f%s")
         except GitError:
-            return 0
+            return None
         g, ns, n = self.g, self.ns, 0
         for block in out.split("\x1e"):
             if not block.strip():
@@ -705,7 +723,7 @@ def update_graph(
         ix_stats = index.update(wt, full=full)
         commits = int(config.table("m3").get("graph_commits", 30))
         ns = namespace_for(config, wt, repo)
-        g_stats = Extractor(graph, index, wt, ns, commits=commits).update(full=full)
+        g_stats = Extractor(graph, index, wt, ns, commits=commits).update(full=full, head=ix_stats["head"])
         return {"index": ix_stats, "graph": g_stats, "recovered": graph.recovered or index.recovered}
     finally:
         if own_ix:

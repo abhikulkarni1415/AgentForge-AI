@@ -133,11 +133,15 @@ class ClaudeAdapter(Adapter):
         if not isinstance(data, dict):
             return RunResult(False, error=(stderr or stdout or "no JSON output").strip()[:500], raw=stdout)
         u = data.get("usage") or {}
+        output_details = u.get("output_tokens_details")
         usage = Usage(
             input_tokens=as_int(u.get("input_tokens")),
             output_tokens=as_int(u.get("output_tokens")),
             cache_read_tokens=as_int(u.get("cache_read_input_tokens")),
             cache_write_tokens=as_int(u.get("cache_creation_input_tokens")),
+            reasoning_tokens=as_int(output_details.get("thinking_tokens"))
+            if isinstance(output_details, dict)
+            else None,
             cost_usd=data.get("total_cost_usd") if isinstance(data.get("total_cost_usd"), (int, float)) else None,
         )
         ok = not data.get("is_error") and returncode == 0
