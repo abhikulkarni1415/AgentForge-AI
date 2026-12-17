@@ -250,6 +250,11 @@
           "default": 10,
           "minimum": 0,
           "description": "Refresh the task list this often while a task is running. 0 turns it off."
+        },
+        "agentforge.independentReview": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tasks from the chat panel get an independent review by a second provider (for example Codex reviews Claude's work) before they count as verified. Turn off to skip it: faster and cheaper, but only the tests and checks guard the change. Changes still arrive as uncommitted changes for you to review and commit."
         }
       }
     },

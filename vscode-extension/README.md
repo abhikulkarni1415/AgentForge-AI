@@ -37,6 +37,7 @@ icon in the left activity bar → Open AgentForge Chat.
     HTML, CSV, or other supported file use Create file. Quote a path that contains spaces. Other change
     requests use Task and apply after tests and independent review pass. Auto applies uncommitted changes
     in Source Control and offers **Undo apply**.
+- **Independent review** (setting `agentforge.independentReview`, on by default): a second provider reviews each Task before it counts as verified. Turn it off for faster, cheaper tasks; then only the tests and checks run. Changes still arrive uncommitted for you to review and commit.
 - **Provider** picker: Auto, or any switched-on provider (claude, codex, agy, freellmapi, or ones you add).
   Follow-up messages continue the same provider conversation.
 - **＠** adds the open file, or the selected lines, to your message. You can also select code in the editor and

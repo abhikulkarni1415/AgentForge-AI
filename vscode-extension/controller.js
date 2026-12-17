@@ -404,7 +404,13 @@ class ChatController {
     }
     let spec;
     try {
-      spec = lib.taskToml(text, String(test || "").split(/\n|;;/), this.host.now());
+      const review = this.host.reviewOn ? this.host.reviewOn() !== false : true;
+      spec = lib.taskToml(text, String(test || "").split(/\n|;;/), this.host.now(), { review });
+      if (!review)
+        this._add({
+          role: "system",
+          text: "Independent review is off (setting `agentforge.independentReview`): only the tests and checks run.",
+        });
     } catch (err) {
       return this._add({ role: "error", text: `${err.message} Fill in the test command box (for example: pytest -q).` });
     }
